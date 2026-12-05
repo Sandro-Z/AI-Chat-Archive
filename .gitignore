@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.db*
+*.zip
+*.exe
+*.pyz
+.env
+.env.*
+dist/
+data/
+imports/
+exports/
