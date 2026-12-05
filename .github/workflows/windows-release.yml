@@ -1,0 +1,109 @@
+name: Windows CI and Release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Build and test Windows x64
+    if: github.event_name != 'push' || github.event.deleted == false
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.10'
+          architecture: x64
+
+      - name: Run archive tests
+        shell: pwsh
+        run: python -m unittest discover -s tests -v
+
+      - name: Build portable ZIP
+        shell: pwsh
+        run: |
+          $runtimeUrl = python -c "import runpy; print(runpy.run_path('packaging/build_windows.py')['RUNTIME_URL'])"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $runtime = Join-Path $env:RUNNER_TEMP "python-embed-amd64.zip"
+          curl.exe --fail --silent --show-error --location --retry 3 --max-time 90 --proto '=https' --proto-redir '=https' --output $runtime $runtimeUrl
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python packaging/build_windows.py --runtime $runtime --output dist/AI-Chat-Archive-win-x64.zip
+
+      - name: Start the packaged app and verify its local page
+        shell: pwsh
+        run: python packaging/check_windows.py dist/AI-Chat-Archive-win-x64.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-x64
+          path: dist/AI-Chat-Archive-win-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    needs: build-windows
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: windows-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-x64
+          path: release-assets
+
+      - name: Attach the ZIP and checksum to the version release
+        shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GH_PROMPT_DISABLED: '1'
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          files=(AI-Chat-Archive-win-x64.zip SHA256SUMS)
+          sha256sum "${files[0]}" > "${files[1]}"
+
+          if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null); then
+            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --generate-notes
+            exit 0
+          fi
+
+          existing=$(mktemp -d)
+          missing=()
+          for asset in "${files[@]}"; do
+            if jq -e --arg asset "$asset" '.assets | any(.name == $asset)' <<< "$release" >/dev/null; then
+              gh release download "$RELEASE_TAG" --pattern "$asset" --dir "$existing"
+              if ! cmp -s -- "$asset" "$existing/$asset"; then
+                echo "::error::Existing release asset differs: $asset"
+                exit 1
+              fi
+            else
+              missing+=("$asset")
+            fi
+          done
+
+          if (( ${#missing[@]} )); then
+            gh release upload "$RELEASE_TAG" "${missing[@]}"
+          fi
+          if jq -e '.isDraft' <<< "$release" >/dev/null; then
+            gh release edit "$RELEASE_TAG" --draft=false --verify-tag
+          fi

@@ -54,3 +54,18 @@ python3 packaging/build_windows.py \
   --runtime python-3.14.10-embed-amd64.zip \
   --output dist/AI-Chat-Archive-win-x64.zip
 ```
+
+## GitHub Actions 自动发版
+
+向 `main` 推送或提交 PR 时，`Windows CI and Release` 会在 GitHub 托管的 Windows x64 运行器执行测试、构建便携 ZIP，并用包内的 Python 启动应用来检查本机页面。构建结果可在对应运行的 **Artifacts** 中下载。
+
+工作流合并到 `main` 后，推送版本标签触发发布。
+
+```sh
+git switch main
+git pull --ff-only
+git tag -a v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+构建和验证通过后，**Releases** 会出现该版本的 `AI-Chat-Archive-win-x64.zip` 和 `SHA256SUMS`。发布使用 GitHub Actions 提供的 `GITHUB_TOKEN`，权限仅授予发布任务。

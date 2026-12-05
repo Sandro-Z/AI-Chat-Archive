@@ -30,6 +30,13 @@ APP_FILES = (
 )
 
 
+def write_entry(archive: zipfile.ZipFile, name: str, data: bytes) -> None:
+    entry = zipfile.ZipInfo(name)
+    entry.create_system = 3
+    entry.external_attr = (stat.S_IFREG | 0o644) << 16
+    archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
+
 def build(runtime: Path, output: Path) -> None:
     if output.exists():
         raise ValueError("The output file already exists. Choose a new path.")
@@ -47,19 +54,20 @@ def build(runtime: Path, output: Path) -> None:
         if not REQUIRED_RUNTIME.issubset(reference.namelist()) or reference.testzip() is not None:
             raise ValueError("The verified runtime is missing required Windows components.")
         staged = Path(stage) / output.name
-        with zipfile.ZipFile(staged, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as release:
+        with zipfile.ZipFile(staged, "w") as release:
             for item in reference.infolist():
                 name = PurePosixPath(item.filename)
                 if len(name.parts) != 1 or name.name in ("", ".", "..") or any(
                     char in item.filename for char in "\\:"
                 ) or stat.S_ISLNK(item.external_attr >> 16) or item.is_dir():
                     raise ValueError("Unexpected entry in the verified runtime ZIP.")
-                release.writestr(f"{PACKAGE_NAME}/runtime/{name}", reference.read(item))
+                write_entry(release, f"{PACKAGE_NAME}/runtime/{name}", reference.read(item))
             for relative in APP_FILES:
-                release.write(ROOT / relative, f"{PACKAGE_NAME}/app/{relative}")
+                write_entry(release, f"{PACKAGE_NAME}/app/{relative}", (ROOT / relative).read_bytes())
             launch = (ROOT / "packaging" / "Start.cmd").read_bytes().replace(b"\r\n", b"\n")
-            release.writestr(f"{PACKAGE_NAME}/Start.cmd", launch.replace(b"\n", b"\r\n"))
-            release.write(ROOT / "README.md", f"{PACKAGE_NAME}/README.md")
+            write_entry(release, f"{PACKAGE_NAME}/Start.cmd", launch.replace(b"\n", b"\r\n"))
+            for filename in ("README.md", "LICENSE"):
+                write_entry(release, f"{PACKAGE_NAME}/{filename}", (ROOT / filename).read_bytes())
         with zipfile.ZipFile(staged) as release:
             if release.testzip() is not None:
                 raise ValueError("Portable ZIP validation failed.")
