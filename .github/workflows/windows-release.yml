@@ -16,7 +16,7 @@ jobs:
     name: Build and test Windows x64
     if: github.event_name != 'push' || github.event.deleted == false
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -31,24 +31,42 @@ jobs:
         shell: pwsh
         run: python -m unittest discover -s tests -v
 
-      - name: Build portable ZIP
+      - name: Build single-file Windows executable
         shell: pwsh
+        env:
+          PYTHONHASHSEED: '0'
         run: |
-          $runtimeUrl = python -c "import runpy; print(runpy.run_path('packaging/build_windows.py')['RUNTIME_URL'])"
+          $environment = Join-Path $env:RUNNER_TEMP "ai-chat-archive-build"
+          python -m venv $environment
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $runtime = Join-Path $env:RUNNER_TEMP "python-embed-amd64.zip"
-          curl.exe --fail --silent --show-error --location --retry 3 --max-time 90 --proto '=https' --proto-redir '=https' --output $runtime $runtimeUrl
+          $buildPython = Join-Path $environment "Scripts/python.exe"
+          & $buildPython -m pip --isolated install --disable-pip-version-check --require-hashes --only-binary=:all: -r packaging/requirements-windows.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python packaging/build_windows.py --runtime $runtime --output dist/AI-Chat-Archive-win-x64.zip
+          $env:SOURCE_DATE_EPOCH = git show -s --format=%ct HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $buildPython packaging/build_windows.py
 
-      - name: Start the packaged app and verify its local page
+      - name: Verify the EXE opens its local page and saves under Documents
         shell: pwsh
-        run: python packaging/check_windows.py dist/AI-Chat-Archive-win-x64.zip
+        run: python packaging/check_windows.py dist/AI-Chat-Archive.exe
+
+      - name: Collect versioned release notes
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $notes = Join-Path "release-notes" ("${env:RELEASE_TAG}.md")
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            Copy-Item -LiteralPath $notes -Destination "dist/release-notes.md"
+          }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-x64
-          path: dist/AI-Chat-Archive-win-x64.zip
+          path: |
+            dist/AI-Chat-Archive.exe
+            dist/release-notes.md
           if-no-files-found: error
           compression-level: 0
 
@@ -69,7 +87,7 @@ jobs:
           name: windows-x64
           path: release-assets
 
-      - name: Attach the ZIP and checksum to the version release
+      - name: Attach the executable and publish the version
         shell: bash
         working-directory: release-assets
         env:
@@ -79,30 +97,27 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          files=(AI-Chat-Archive-win-x64.zip SHA256SUMS)
-          sha256sum "${files[0]}" > "${files[1]}"
+          asset=AI-Chat-Archive.exe
+          test -s "$asset"
 
           if ! release=$(gh release view "$RELEASE_TAG" --json isDraft,assets 2>/dev/null); then
-            gh release create "$RELEASE_TAG" "${files[@]}" --verify-tag --generate-notes
+            notes=(--generate-notes)
+            if [[ -s release-notes.md ]]; then
+              notes=(--notes-file release-notes.md)
+            fi
+            gh release create "$RELEASE_TAG" "$asset" --verify-tag "${notes[@]}"
             exit 0
           fi
 
-          existing=$(mktemp -d)
-          missing=()
-          for asset in "${files[@]}"; do
-            if jq -e --arg asset "$asset" '.assets | any(.name == $asset)' <<< "$release" >/dev/null; then
-              gh release download "$RELEASE_TAG" --pattern "$asset" --dir "$existing"
-              if ! cmp -s -- "$asset" "$existing/$asset"; then
-                echo "::error::Existing release asset differs: $asset"
-                exit 1
-              fi
-            else
-              missing+=("$asset")
+          if jq -e --arg asset "$asset" '.assets | any(.name == $asset)' <<< "$release" >/dev/null; then
+            existing=$(mktemp -d)
+            gh release download "$RELEASE_TAG" --pattern "$asset" --dir "$existing"
+            if ! cmp -s -- "$asset" "$existing/$asset"; then
+              echo "::error::The executable already attached to this release differs from this build."
+              exit 1
             fi
-          done
-
-          if (( ${#missing[@]} )); then
-            gh release upload "$RELEASE_TAG" "${missing[@]}"
+          else
+            gh release upload "$RELEASE_TAG" "$asset"
           fi
           if jq -e '.isDraft' <<< "$release" >/dev/null; then
             gh release edit "$RELEASE_TAG" --draft=false --verify-tag

@@ -9,9 +9,11 @@ import secrets
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import webbrowser
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +22,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .importer import Chat, ImportIssue, MAX_UPLOAD, Message, PROVIDERS, read_archive
 from .library import Library
 from .migration import chat_sections, generate_memory, write_bundle
+from . import windows
 
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -37,10 +40,11 @@ CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'se
 class ArchiveServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, port: int, library: Library, *, desktop=False):
+    def __init__(self, port: int, library: Library, *, desktop=False, save_exports=False):
         self.token = secrets.token_urlsafe(32)
         self.library = library
         self.desktop = desktop
+        self.save_exports = save_exports
         self.import_lock = threading.Lock()
         super().__init__(("127.0.0.1", port), Handler)
 
@@ -133,7 +137,7 @@ class Handler(BaseHTTPRequestHandler):
                 page = (STATIC / "index.html").read_text(encoding="utf-8")
                 page = page.replace("ARCHIVE_TOKEN", self.server.token).replace(
                     "DESKTOP_MODE", "yes" if self.server.desktop else "no"
-                )
+                ).replace("SAVE_EXPORTS", "yes" if self.server.save_exports else "no")
                 self.bytes(page.encode(), "text/html; charset=utf-8")
             elif path in ASSETS:
                 name, media = ASSETS[path]
@@ -174,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.fail("页面不存在。", HTTPStatus.NOT_FOUND)
 
-    def get_chat(self, library, chat_id, download):
+    def get_chat(self, library, chat_id, download, *, save=False):
         chat = library.chat(chat_id)
         if chat is None:
             return self.fail("这条对话不存在。", HTTPStatus.NOT_FOUND)
@@ -183,7 +187,22 @@ class Handler(BaseHTTPRequestHandler):
         document = Chat(chat_id, chat["source"], chat["title"], chat["date"],
                         [Message(**message) for message in chat["messages"]])
         body = "".join(chat_sections(document)).lstrip().encode()
-        return self.bytes(body, "text/markdown; charset=utf-8", filename=f"chat-{chat_id}.md")
+        filename = f"chat-{chat_id}.md"
+        if save:
+            return self.save_export(filename, lambda target: target.write_bytes(body))
+        return self.bytes(body, "text/markdown; charset=utf-8", filename=filename)
+
+    def save_export(self, filename, write):
+        folder = self.server.library.path.parent / "Exports"
+        folder.mkdir(exist_ok=True, mode=0o700)
+        original = Path(filename)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        destination = folder / f"{original.stem}-{stamp}-{secrets.token_hex(4)}{original.suffix}"
+        with tempfile.TemporaryDirectory(prefix=".save-", dir=folder) as tempdir:
+            staged = Path(tempdir) / filename
+            write(staged)
+            staged.replace(destination)
+        return self.json({"path": str(destination.resolve())})
 
     def do_POST(self):
         try:
@@ -199,6 +218,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise ImportIssue("记忆文本格式无效。")
                 self.server.library.save_memory(payload["text"])
                 self.json({"saved": True})
+            elif path == "/api/bundle" and self.server.save_exports:
+                self.save_export("AI-chat-migration.zip",
+                                 lambda target: write_bundle(self.server.library, source, target))
+            elif self.server.save_exports and (match := CHAT_PATH.fullmatch(path)) and match[2]:
+                self.get_chat(self.server.library, match[1], match[2], save=True)
             elif path == "/api/exit" and self.server.desktop:
                 self.json({"closed": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -240,8 +264,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def default_data_dir() -> Path:
     if os.name == "nt":
-        default = Path.home() / "AppData" / "Local"
-        return Path(os.environ.get("LOCALAPPDATA", default)) / "AI Chat Archive"
+        return windows.documents_folder() / "AI-Chat-Archive"
     return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "ai-chat-archive"
 
 
@@ -257,20 +280,31 @@ def edge_path() -> Path | None:
 
 def main():
     parser = argparse.ArgumentParser(description="Local AI Chat Archive")
-    parser.add_argument("--port", type=int, default=8765, help="local port; use 0 for an available port")
+    packaged = os.name == "nt" and getattr(sys, "frozen", False)
+    parser.add_argument("--port", type=int, default=0 if packaged else 8765,
+                        help="local port; use 0 for an available port")
     parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--open", action="store_true", help="open the local page in the default browser")
-    parser.add_argument("--desktop", action="store_true", help="open a dedicated Edge window on Windows")
+    parser.add_argument("--desktop", action="store_true", default=packaged,
+                        help="open a dedicated Edge window on Windows")
+    parser.add_argument("--no-browser", action="store_true", help="run the local service without opening a window")
     options = parser.parse_args()
     if not 0 <= options.port <= 65535:
         parser.error("port must be between 0 and 65535")
-    data_dir = options.data_dir or default_data_dir()
     try:
+        data_dir = options.data_dir or default_data_dir()
+        if os.name == "nt":
+            previous = windows.legacy_database() if options.data_dir is None else None
+            windows.prepare_data_directory(data_dir, previous)
         library = Library(data_dir)
-        server = ArchiveServer(options.port, library, desktop=options.desktop)
+        server = ArchiveServer(options.port, library, desktop=options.desktop,
+                               save_exports=options.desktop and os.name == "nt")
     except (OSError, ValueError, sqlite3.Error):
+        if packaged and not options.no_browser:
+            windows.show_startup_error()
         parser.exit(1, "Unable to open the local library or listen on the requested port.\n")
-    print(f"AI Chat Archive: {server.origin}", flush=True)
+    if sys.stdout is not None:
+        print(f"AI Chat Archive: {server.origin}", flush=True)
 
     def serve():
         try:
@@ -278,16 +312,17 @@ def main():
         except KeyboardInterrupt:
             pass
 
-    edge = edge_path() if options.desktop and os.name == "nt" else None
+    edge = edge_path() if options.desktop and os.name == "nt" and not options.no_browser else None
     if edge:
         with tempfile.TemporaryDirectory(prefix="ai-archive-window-",
                                          ignore_cleanup_errors=True) as profile:
             try:
-                process = subprocess.Popen([
-                    str(edge), f"--app={server.origin}", f"--user-data-dir={profile}",
-                    "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
-                    "--disable-sync",
-                ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with windows.system_dll_search():
+                    process = subprocess.Popen([
+                        str(edge), f"--app={server.origin}", f"--user-data-dir={profile}",
+                        "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
+                        "--disable-sync",
+                    ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except OSError:
                 options.open = True
             else:
@@ -302,10 +337,20 @@ def main():
                     if worker.is_alive():
                         server.shutdown()
                     worker.join()
+                    if process.poll() is None:
+                        try:
+                            process.terminate()
+                            process.wait(timeout=5)
+                        except (OSError, subprocess.TimeoutExpired):
+                            pass
                 server.server_close()
                 return 0
-    if options.open or options.desktop:
-        threading.Timer(0.2, lambda: webbrowser.open(server.origin)).start()
+    def open_browser():
+        with windows.system_dll_search():
+            webbrowser.open(server.origin)
+
+    if not options.no_browser and (options.open or options.desktop):
+        threading.Timer(0.2, open_browser).start()
     serve()
     server.server_close()
     return 0

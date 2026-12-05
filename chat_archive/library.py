@@ -39,12 +39,13 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 """
 PAGE_SIZE = 40
+DATABASE_FILENAME = "archive.sqlite3"
 
 
 class Library:
     def __init__(self, folder: Path):
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-        self.path = folder / "archive.sqlite3"
+        self.path = folder / DATABASE_FILENAME
         descriptor = os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
         os.close(descriptor)
         with self.connect() as db:

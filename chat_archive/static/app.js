@@ -4,6 +4,7 @@ const $ = id => document.getElementById(id);
 const sources = { all: "全部对话", chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude" };
 const glyphs = { chatgpt: "C", gemini: "✦", claude: "✳", user: "我" };
 const token = document.querySelector('meta[name="archive-token"]').content;
+const saveExports = document.querySelector('meta[name="archive-save-exports"]').content === "yes";
 const state = {
   source: "all", query: "", selected: "", next: null, listRequest: 0, chatRequest: 0,
   view: "library", importing: false, dirty: false, memoryLoaded: false,
@@ -298,6 +299,21 @@ async function download(path, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+async function exportDocument(path, filename) {
+  if (saveExports) {
+    const result = await (await request(path, { method: "POST" })).json();
+    return result.path;
+  }
+  await download(path, filename);
+  return "";
+}
+
+if (saveExports) {
+  $("download-chat").textContent = "保存 Markdown";
+  $("download-bundle").textContent = "保存迁移包";
+  $("draft-note").textContent = "迁移文件保存在「文档 → AI-Chat-Archive → Exports」。上传给新 AI 前，请审阅内容。";
+}
+
 function withButton(id, task) {
   const button = $(id);
   button.addEventListener("click", async () => {
@@ -338,7 +354,9 @@ document.addEventListener("keydown", event => {
 });
 withButton("download-chat", async () => {
   const id = state.selected;
-  if (id) await download("/api/chat/" + id + "/download", "chat-" + id + ".md");
+  if (!id) return;
+  const file = await exportDocument("/api/chat/" + id + "/download", "chat-" + id + ".md");
+  if (file) toast("已保存到 " + file);
 });
 
 function openImport() {
@@ -502,8 +520,8 @@ withButton("download-bundle", async () => {
   status.textContent = "正在整理聊天分卷和迁移记忆…";
   try {
     if (state.dirty) await saveMemory();
-    await download("/api/bundle?" + new URLSearchParams({ source }), "AI-chat-migration.zip");
-    status.textContent = "迁移包已生成。解压后可查看记忆和聊天分卷。";
+    const file = await exportDocument("/api/bundle?" + new URLSearchParams({ source }), "AI-chat-migration.zip");
+    status.textContent = file ? "迁移包已保存到 " + file : "迁移包已生成。解压后可查看记忆和聊天分卷。";
   } catch (error) {
     status.textContent = error.message;
   }

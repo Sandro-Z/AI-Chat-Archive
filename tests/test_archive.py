@@ -1,7 +1,10 @@
 import json
+import os
+import sqlite3
 import threading
 import unittest
 import zipfile
+from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,7 +14,8 @@ from urllib.request import Request, urlopen
 from chat_archive.importer import Chat, Message, ImportResult, read_archive
 from chat_archive.library import Library
 from chat_archive.migration import CHUNK_BYTES, generate_memory, redact, write_bundle
-from chat_archive.server import ArchiveServer
+from chat_archive.server import ArchiveServer, default_data_dir
+from chat_archive.windows import USER_GUIDE, documents_folder, prepare_data_directory
 
 
 def gpt_fixture():
@@ -147,9 +151,30 @@ class ArchiveTests(unittest.TestCase):
         sample = f"Header\nAuthorization: Bearer {marker}\nSERVICE_API_KEY={marker}\nFooter"
         self.assertEqual(redact(sample), "Header\n[REDACTED]\n[REDACTED]\nFooter")
 
+    def test_windows_documents_and_existing_library(self):
+        legacy = self.library
+        folder = self.folder / "Documents" / "AI-Chat-Archive"
+        with closing(sqlite3.connect(legacy.path)) as old:
+            old.execute("INSERT INTO settings VALUES('memory', '旧版记忆')")
+            old.commit()
+            self.assertTrue(legacy.path.with_name(legacy.path.name + "-wal").is_file())
+            prepare_data_directory(folder, legacy.path)
+        migrated = Library(folder)
+        self.assertEqual(migrated.memory(), "旧版记忆")
+        self.assertEqual(legacy.memory(), "旧版记忆")
+        guide = folder / USER_GUIDE
+        self.assertIn("导入聊天", guide.read_text(encoding="utf-8"))
+        migrated.save_memory("新档案中的修改")
+        guide.write_text("用户补充", encoding="utf-8")
+        prepare_data_directory(folder, legacy.path)
+        self.assertEqual(migrated.memory(), "新档案中的修改")
+        self.assertEqual(guide.read_text(encoding="utf-8"), "用户补充")
+        if os.name == "nt":
+            self.assertEqual(default_data_dir(), documents_folder() / "AI-Chat-Archive")
+
     def test_http_roundtrip(self):
         try:
-            server = ArchiveServer(0, self.library)
+            server = ArchiveServer(0, self.library, save_exports=True)
         except PermissionError:
             self.skipTest("loopback sockets unavailable")
         worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -178,6 +203,18 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(json.loads(call("/api/memory"))["text"], "test memory")
         with zipfile.ZipFile(BytesIO(call("/api/bundle"))) as bundle:
             self.assertIn("history-0001.md", bundle.namelist())
+
+        folder = self.library.path.parent.resolve() / "Exports"
+        self.assertFalse(folder.exists())
+        saved_bundle = Path(json.loads(call("/api/bundle", b""))["path"])
+        self.assertEqual(saved_bundle.parent, folder)
+        with zipfile.ZipFile(saved_bundle) as bundle:
+            self.assertIn("test memory", bundle.read("memory.md").decode("utf-8"))
+        chat_path = "/api/chat/" + listing["items"][0]["id"] + "/download"
+        saved_chat = Path(json.loads(call(chat_path, b""))["path"])
+        self.assertEqual(saved_chat.parent, folder)
+        self.assertEqual(saved_chat.read_bytes(), call(chat_path))
+        self.assertEqual(sorted(item.suffix for item in folder.iterdir()), [".md", ".zip"])
 
 
 if __name__ == "__main__":

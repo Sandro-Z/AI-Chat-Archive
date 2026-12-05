@@ -4,11 +4,13 @@
 
 ## Windows 使用
 
-1. 将 Windows x64 便携 ZIP 完整解压到普通目录。
-2. 双击 `Start.cmd`。应用优先使用 Microsoft Edge 的独立窗口，找不到 Edge 时使用默认浏览器。便携包已包含 Python，无需单独安装。
-3. 点击「导入档案」，选择一个或多个官方导出文件。导入完成后，按来源筛选或用关键词搜索。
+1. 从 GitHub Releases 下载 `AI-Chat-Archive.exe`。
+2. 双击启动。应用优先使用 Microsoft Edge 的独立窗口，找不到 Edge 时使用系统默认浏览器。
+3. 点击「导入档案」，选择一个或多个官方导出文件。导入后可按来源筛选和搜索。
 
-档案保存在当前 Windows 用户的 `%LOCALAPPDATA%\AI Chat Archive\archive.sqlite3`。Linux 默认使用 `~/.local/share/ai-chat-archive/archive.sqlite3`，也遵循 `XDG_DATA_HOME`。需要备份时，请退出应用后复制数据库文件。
+Windows 用户文件保存在系统「文档」下的 `AI-Chat-Archive` 文件夹。首次运行会写入 `使用说明.md`、许可证和 `archive.sqlite3`。通过应用保存的 Markdown 与迁移包在 `Exports` 子文件夹中。若当前库还未创建，应用会从旧版便携程序的应用数据目录复制 SQLite 档案。备份时请先退出应用，再复制整个文件夹。
+
+Linux 开发版默认使用 `~/.local/share/ai-chat-archive/archive.sqlite3`，也遵循 `XDG_DATA_HOME`。
 
 ## 支持的官方导出
 
@@ -47,25 +49,27 @@ python3 -m unittest discover -s tests -v
 
 Web 调试地址是 `http://127.0.0.1:8765`。可用 `--data-dir` 指定开发数据库目录，用 `--port 0` 请求临时端口。服务监听 IPv4 回环地址。远程登录开发主机时，可通过 SSH 把相同的本地端口转发到开发主机。
 
-Windows x64 便携包可由 Windows 或 Linux 构建。到 [Python 3.14.10 官方发布页](https://www.python.org/downloads/release/python-31410/) 下载 Windows 64 位嵌入包，然后执行以下命令。脚本校验官方 ZIP 的 SHA-256，并检查生成包的 ZIP 完整性。
+在 Windows x64 上可以本地构建单个 EXE。建议使用 Python 3.14.10 和独立的构建虚拟环境。
 
-```sh
-python3 packaging/build_windows.py \
-  --runtime python-3.14.10-embed-amd64.zip \
-  --output dist/AI-Chat-Archive-win-x64.zip
+```powershell
+python -m venv .venv
+.venv/Scripts/python.exe -m pip --require-hashes --only-binary=:all: -r packaging/requirements-windows.txt
+.venv/Scripts/python.exe packaging/build_windows.py
+.venv/Scripts/python.exe packaging/check_windows.py dist/AI-Chat-Archive.exe
 ```
 
 ## GitHub Actions 自动发版
 
-向 `main` 推送或提交 PR 时，`Windows CI and Release` 会在 GitHub 托管的 Windows x64 运行器执行测试、构建便携 ZIP，并用包内的 Python 启动应用来检查本机页面。构建结果可在对应运行的 **Artifacts** 中下载。
+向 `main` 推送或提交 PR 时，`Windows CI and Release` 会在 Windows x64 运行器上执行测试、构建 EXE 并启动它检查本机页面和导出目录。构建结果可在对应运行的 **Artifacts** 中下载。
 
-工作流合并到 `main` 后，推送版本标签触发发布。
+发布新版本时，可在打标签前提交版本说明。比如 `v0.2.0` 的说明写在仓库的 `release-notes/v0.2.0.md` 中，支持 GitHub Markdown。
 
 ```sh
-git switch main
-git pull --ff-only
-git tag -a v0.1.0 -m "Release v0.1.0"
-git push origin v0.1.0
+git add release-notes/v0.2.0.md
+git commit -m "Add v0.2.0 release notes"
+git push origin main
+git tag -a v0.2.0 -m "Release v0.2.0"
+git push origin v0.2.0
 ```
 
-构建和验证通过后，**Releases** 会出现该版本的 `AI-Chat-Archive-win-x64.zip` 和 `SHA256SUMS`。发布使用 GitHub Actions 提供的 `GITHUB_TOKEN`，权限仅授予发布任务。
+标签构建通过后，GitHub Release 会将该 Markdown 用作说明，并挂载 `AI-Chat-Archive.exe`。省略说明文件时，GitHub 自动生成说明。已发布的说明可在 **Releases → Edit release** 中编辑。
