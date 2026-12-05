@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import json
 import re
 import zipfile
-from dataclasses import asdict
 from pathlib import Path
 
 from .importer import PROVIDERS, stable
@@ -25,15 +25,16 @@ PRIVATE_KEY = re.compile(
     r"-----BEGIN [\w ]*PRIVATE KEY-----[\s\S]*?(?:-----END [\w ]*PRIVATE KEY-----|\Z)"
 )
 CREDENTIAL = re.compile(
-    r"""(?ix)\b(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|password|
-    client[ _-]?secret|session[ _-]?cookie|secret[ _-]?key|authorization)
+    r"""(?ix)\b(?:authorization|proxy-authorization|set-cookie|cookie)\s*:\s*[^\r\n]+"""
+    r"""|\b(?:[a-z0-9_-]+[_-])?(?:api[ _-]?key|access[ _-]?token|refresh[ _-]?token|password|
+    client[ _-]?secret|session[ _-]?cookie|secret[ _-]?key|recovery[ _-]?code)
     \b["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+)"""
     r"""|(?:密码|访问令牌|刷新令牌|会话密钥|私钥|助记词|恢复码)\s*[:：=]\s*[^\r\n，。；]+"""
     r"""|\bBearer\s+[A-Za-z0-9._~+/-]+=*"""
     r"""|\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}|
     github_pat_[A-Za-z0-9_]{20,}|AIza[A-Za-z0-9_-]{35}|AKIA[A-Z0-9]{16})\b"""
     r"""|\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqps?)://[^\s<>]+"""
-    r"""|\b(?:Set-Cookie|Cookie)\s*:\s*[^\r\n]+"""
+    r"""|[?&](?:access_token|refresh_token|token|api_key|secret|signature)=[^\s&#]+"""
     r"""|\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"""
 )
 
@@ -119,8 +120,6 @@ def chat_sections(chat):
 
 
 def write_bundle(library, source: str, target: Path) -> None:
-    import json
-
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=5) as archive:
         archive.writestr("README.md", GUIDE)
         archive.writestr("memory.md", "# 我的 AI 记忆\n\n" + redact(library.memory()).strip() + "\n")
@@ -135,6 +134,8 @@ def write_bundle(library, source: str, target: Path) -> None:
 
         entries = []
         for chat in library.archive(source):
+            if buffer and len(buffer) > CHUNK_BYTES - 2048:
+                flush()
             first = part + 1
             continuation = f"\n\n[续] 对话 {chat.id} · {one_line(chat.title)}\n\n".encode()
             for section in chat_sections(chat):

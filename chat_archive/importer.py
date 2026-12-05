@@ -24,7 +24,7 @@ PROMPT = re.compile(
     r"提出了提示|提示した|gemini に質問|le preguntaste a gemini|has preguntado|"
     r"vous avez demandé|eingabe|gefragt)\s*[:：]?\s*", re.I
 )
-RESPONSE = re.compile(r"^(?:gemini (?:responded|response)|response|回复|回答|响应)\s*[:：]?\s*", re.I)
+RESPONSE = re.compile(r"^(?:gemini (?:responded|response|said)|response|回复|回答|响应)(?=[:：\s]|$)\s*[:：]?\s*", re.I)
 
 
 class ImportIssue(ValueError):
@@ -141,12 +141,12 @@ def openai_chat(row: dict) -> Chat | None:
             continue
         if msg.get("recipient") not in (None, "all") or not isinstance(content, dict):
             continue
-        if content.get("content_type") in ("thoughts", "reasoning_recap", "code", "execution_output"):
+        if content.get("content_type") in ("thoughts", "reasoning_recap", "execution_output"):
             continue
         parts = content.get("parts")
         parts = parts if isinstance(parts, list) else []
         body = "\n\n".join(part if isinstance(part, str) else string(part.get("text"))
-                           for part in parts if isinstance(part, (str, dict))).strip()
+                           for part in parts if isinstance(part, (str, dict)))
         body = body or string(content.get("text"))
         assets = [part for part in objects(parts) if part.get("asset_pointer") or part.get("file_name")]
         files = file_names(meta.get("attachments")) or file_names(assets)
@@ -433,6 +433,20 @@ def collect_html(data: str, result: ImportResult, events: list[GeminiEvent], ass
             result.chats.append(Chat(chat_id, "chatgpt", title, "", messages))
     if conversations:
         return
+    for script in root.find(lambda node: node.tag == "script" and "src" not in node.attrs):
+        script_text = "".join(child for child in script.children if isinstance(child, str))
+        assignment = re.search(r"(?:^|[;\n])\s*(?:(?:var|const|let)\s+)?jsonData\s*=\s*(?=\[)", script_text)
+        if assignment:
+            try:
+                rows, _ = json.JSONDecoder().raw_decode(script_text, assignment.end())
+            except (json.JSONDecodeError, RecursionError):
+                continue
+            count = len(result.chats)
+            for row in objects(rows):
+                if chat := openai_chat(row):
+                    result.chats.append(chat)
+            if len(result.chats) > count:
+                return
 
     cards = root.find(lambda node: node.has("outer-cell"))
     for card in cards:

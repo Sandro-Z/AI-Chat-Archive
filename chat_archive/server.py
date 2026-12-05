@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .importer import ImportIssue, MAX_UPLOAD, PROVIDERS, read_archive
+from .importer import Chat, ImportIssue, MAX_UPLOAD, Message, PROVIDERS, read_archive
 from .library import Library
 from .migration import chat_sections, generate_memory, write_bundle
 
@@ -179,8 +180,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail("这条对话不存在。", HTTPStatus.NOT_FOUND)
         if not download:
             return self.json(chat)
-        from .importer import Chat, Message
-
         document = Chat(chat_id, chat["source"], chat["title"], chat["date"],
                         [Message(**message) for message in chat["messages"]])
         body = "".join(chat_sections(document)).lstrip().encode()
@@ -269,7 +268,7 @@ def main():
     try:
         library = Library(data_dir)
         server = ArchiveServer(options.port, library, desktop=options.desktop)
-    except (OSError, ValueError):
+    except (OSError, ValueError, sqlite3.Error):
         parser.exit(1, "Unable to open the local library or listen on the requested port.\n")
     print(f"AI Chat Archive: {server.origin}", flush=True)
 
@@ -283,25 +282,30 @@ def main():
     if edge:
         with tempfile.TemporaryDirectory(prefix="ai-archive-window-",
                                          ignore_cleanup_errors=True) as profile:
-            worker = threading.Thread(target=serve, daemon=True)
-            worker.start()
             try:
                 process = subprocess.Popen([
                     str(edge), f"--app={server.origin}", f"--user-data-dir={profile}",
                     "--no-first-run", "--no-default-browser-check", "--disable-background-mode",
                     "--disable-sync",
                 ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                while worker.is_alive() and process.poll() is None:
-                    worker.join(timeout=0.4)
-            except (KeyboardInterrupt, OSError):
-                pass
-            finally:
-                if worker.is_alive():
-                    server.shutdown()
-                worker.join()
-    else:
-        if options.open or options.desktop:
-            threading.Timer(0.2, lambda: webbrowser.open(server.origin)).start()
-        serve()
+            except OSError:
+                options.open = True
+            else:
+                worker = threading.Thread(target=serve, daemon=True)
+                worker.start()
+                try:
+                    while worker.is_alive() and process.poll() is None:
+                        worker.join(timeout=0.4)
+                except KeyboardInterrupt:
+                    pass
+                finally:
+                    if worker.is_alive():
+                        server.shutdown()
+                    worker.join()
+                server.server_close()
+                return 0
+    if options.open or options.desktop:
+        threading.Timer(0.2, lambda: webbrowser.open(server.origin)).start()
+    serve()
     server.server_close()
     return 0

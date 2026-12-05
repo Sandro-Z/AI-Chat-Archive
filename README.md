@@ -1,19 +1,56 @@
 # 对话档案
 
-在本机浏览 ChatGPT、Gemini 与 Claude 的导出对话，从历史发言提取可编辑的记忆，并把对话整理成可交给新 AI 的上下文文件。
+在一台电脑上浏览 ChatGPT、Gemini 和 Claude 的官方导出。从历史发言提取可编辑的记忆，并把全部已归档的聊天正文整理成可以交给新 AI 的分卷。
 
-## 开发运行
+## Windows 使用
+
+1. 将 Windows x64 便携 ZIP 完整解压到普通目录。
+2. 双击 `Start.cmd`。应用优先使用 Microsoft Edge 的独立窗口，找不到 Edge 时使用默认浏览器。便携包已包含 Python，无需单独安装。
+3. 点击「导入档案」，选择一个或多个官方导出文件。导入完成后，按来源筛选或用关键词搜索。
+
+档案保存在当前 Windows 用户的 `%LOCALAPPDATA%\AI Chat Archive\archive.sqlite3`。Linux 默认使用 `~/.local/share/ai-chat-archive/archive.sqlite3`，也遵循 `XDG_DATA_HOME`。需要备份时，请退出应用后复制数据库文件。
+
+## 支持的官方导出
+
+| 来源 | 建议输入 | 读取范围 |
+| --- | --- | --- |
+| ChatGPT | 原始 ZIP、`conversations.json`、带编号的 `conversations-*.json` | 有效主对话和可见的其他分支。旧版 `chat.html` 支持常见的静态对话及内嵌 JSON 结构。 |
+| Gemini | Google Takeout 的「我的活动 → Gemini Apps」，使用包含 `MyActivity.json` 或 `MyActivity.html` 的 ZIP，或直接选择这些文件 | 展示可识别的提示和实际包含在导出里的回复。按原有会话标识合并，没有标识的活动单独显示。 |
+| Claude | 已下载的会话 ZIP 或其中的 `conversations.json` | 展示聊天正文和附件名称。若收到含下载链接的清单，请先在 Claude 的官方流程中取得最终对话 ZIP。 |
+
+应用保存可识别的聊天文本和附件名称。图片、语音和其他附件原件、账户设置、内部模型消息及导出缺少的内容需要保留官方 ZIP 备查。JSON 和 HTML 会按文件结构识别。若 Gemini 单独的导出文件自动识别失败，可以在导入时手选 Gemini。不同区域或版本导出的活动格式可能不同，导入窗口会报告已处理和跳过的数量。
+
+ZIP 大小上限为 8 GiB，每个对话 JSON 或 HTML 不超过 256 MiB，每个 ZIP 读取的对话数据累计不超过 1 GiB。可将原导出中的分卷分别导入。重复导入相同对话会去重，变更的记录会更新。
+
+## 迁移到新 AI
+
+1. 打开「记忆工作台」，选择对话范围，点击「生成记忆候选」。
+2. 审阅从你发言中按本地规则提取的候选，将有用的条目加入记忆。你可以直接编辑或填写补充信息。
+3. 下载迁移包，解压得到 `memory.md`、编号的聊天 Markdown 和索引。在提供记忆导入的目标 AI 中粘贴记忆文本，并按需要把分卷交给目标 AI 作为参考。聊天全文和记忆会在本机整理，应用没有绑定外部 AI 账号。
+
+迁移包会遮盖常见格式的凭据。上传前请人工审阅，删除任何仍然存在的秘密和不希望迁移的内容。
+
+Gemini 的合资格个人账号也可用官方渠道直接上传原始 ChatGPT 或 Claude ZIP。在 ChatGPT 里，上传文件可给新对话提供参考。在 Claude 里，可以通过记忆导入入口提交审阅后的记忆文本。
+
+- ChatGPT [导出](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) · [跨账号参考旧对话](https://help.openai.com/en/articles/9106926)
+- Gemini [导出](https://support.google.com/gemini/answer/16920332) · [导入记忆和聊天](https://support.google.com/gemini/answer/16868299)
+- Claude [导出](https://support.claude.com/en/articles/9450526-export-your-claude-data) · [导入记忆](https://support.claude.com/en/articles/12123587-import-and-export-your-memory-from-claude)
+
+## 开发与打包
 
 需要 Python 3.11 或更新版本，无需安装 Python 依赖。
 
 ```sh
-python3 run.py
+python3 run.py --open
+python3 -m unittest discover -s tests -v
 ```
 
-浏览器界面和 Windows 便携版使用同一套本地服务。应用仅监听回环地址，导入、检索和记忆生成在本机执行。
+Web 调试地址是 `http://127.0.0.1:8765`。可用 `--data-dir` 指定开发数据库目录，用 `--port 0` 请求临时端口。服务监听 IPv4 回环地址。远程登录开发主机时，可通过 SSH 把相同的本地端口转发到开发主机。
 
-## 官方资料
+Windows x64 便携包可由 Windows 或 Linux 构建。到 [Python 3.14.10 官方发布页](https://www.python.org/downloads/release/python-31410/) 下载 Windows 64 位嵌入包，然后执行以下命令。脚本校验官方 ZIP 的 SHA-256，并检查生成包的 ZIP 完整性。
 
-- [ChatGPT 导出](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data)
-- [Gemini 导出](https://support.google.com/gemini/answer/16920332)
-- [Claude 导出](https://support.claude.com/en/articles/9450526-export-your-claude-data)
+```sh
+python3 packaging/build_windows.py \
+  --runtime python-3.14.10-embed-amd64.zip \
+  --output dist/AI-Chat-Archive-win-x64.zip
+```

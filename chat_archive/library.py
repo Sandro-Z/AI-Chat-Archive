@@ -176,7 +176,7 @@ def merge_chat(row, old: list[Message], chat: Chat) -> tuple[str, str, list[Mess
         messages.sort(key=lambda msg: (msg.date, msg.id.rsplit("-", 1)[0], msg.role != "user"))
         messages = [replace(msg, parent=messages[index - 1].id if index else "")
                     for index, msg in enumerate(messages)]
-        if messages and title in (chat.title, row["title"]):
+        if messages:
             first = next((msg.text.strip() for msg in messages if msg.role == "user" and msg.text.strip()), "")
             title = first.splitlines()[0][:240] if first else title
     return title, max(chat.date, row["date"]), messages
