@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="archive-token" content="ARCHIVE_TOKEN">
+  <meta name="archive-desktop" content="DESKTOP_MODE">
+  <title>对话档案</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="档案导航">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span><span>对话档案</span></div>
+      <button class="button primary sidebar-import" id="open-import"><span aria-hidden="true">＋</span> 导入档案</button>
+      <nav class="sources" id="sources" aria-label="按聊天来源筛选">
+        <button class="nav-item selected" data-source="all" aria-pressed="true"><span class="source-mark all" aria-hidden="true">▤</span><span>全部对话</span><span class="count" id="count-all">0</span></button>
+        <div class="nav-label">来源</div>
+        <button class="nav-item" data-source="chatgpt" aria-pressed="false"><span class="source-mark chatgpt" aria-hidden="true">C</span><span>ChatGPT</span><span class="count" id="count-chatgpt">0</span></button>
+        <button class="nav-item" data-source="gemini" aria-pressed="false"><span class="source-mark gemini" aria-hidden="true">✦</span><span>Gemini</span><span class="count" id="count-gemini">0</span></button>
+        <button class="nav-item" data-source="claude" aria-pressed="false"><span class="source-mark claude" aria-hidden="true">✳</span><span>Claude</span><span class="count" id="count-claude">0</span></button>
+      </nav>
+      <div class="sidebar-tools">
+        <div class="nav-label">迁移</div>
+        <button class="nav-item" id="show-memory" aria-pressed="false"><span class="source-mark memory" aria-hidden="true">◇</span><span>记忆工作台</span></button>
+      </div>
+      <footer class="sidebar-footer"><span><i aria-hidden="true"></i> 本机模式</span><button id="exit-app" class="text-button" hidden>退出</button></footer>
+    </aside>
+
+    <section class="list-pane" id="list-pane" aria-labelledby="list-title">
+      <header class="list-header">
+        <h1 id="list-title">全部对话</h1>
+        <p id="list-count">正在读取档案…</p>
+        <label class="search"><span class="magnifier" aria-hidden="true"></span><input id="search" type="search" aria-label="搜索聊天标题和内容" placeholder="搜索聊天标题和内容" maxlength="256"><kbd>/</kbd></label>
+      </header>
+      <div id="conversation-list" class="conversation-list"></div>
+      <button class="button list-more" id="load-more" hidden>加载更多</button>
+    </section>
+
+    <main class="main-pane" id="main-pane">
+      <section class="empty" id="empty">
+        <div class="archive-art" aria-hidden="true"><span class="art-back"></span><span class="art-middle"></span><span class="art-front"><i></i><i></i><i></i></span></div>
+        <h2 id="empty-title">开始整理你的 AI 对话</h2>
+        <p id="empty-description">导入 ChatGPT、Gemini 或 Claude 的官方导出，在这里阅读、搜索并迁移你的历史对话。</p>
+        <button class="button primary" id="empty-import">导入第一份档案 <span aria-hidden="true">↗</span></button>
+      </section>
+
+      <section class="reader" id="reader" hidden aria-labelledby="chat-title">
+        <header class="reader-header">
+          <div class="reader-meta"><button class="text-button back-button" id="back-to-list">← 对话列表</button><span class="provider-badge" id="chat-provider"></span><span id="chat-date"></span></div>
+          <div class="reader-title"><h2 id="chat-title"></h2><button class="button" id="download-chat">下载 Markdown <span aria-hidden="true">↓</span></button></div>
+          <div class="reader-info" id="chat-summary"></div>
+        </header>
+        <div class="transcript" id="messages"></div>
+      </section>
+
+      <section class="memory-pane" id="memory-pane" hidden aria-labelledby="memory-title">
+        <header class="memory-header">
+          <div><h2 id="memory-title">记忆工作台</h2><p>从历史发言中提取偏好、背景和长期目标。审阅后，将记忆和对话分卷带到新的 AI。</p></div>
+        </header>
+        <div class="memory-controls">
+          <label for="memory-source">对话范围</label>
+          <select id="memory-source">
+            <option value="all">全部对话</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option>
+          </select>
+          <button class="button primary" id="generate-memory">生成记忆候选</button>
+          <button class="button" id="download-bundle">下载迁移包 <span aria-hidden="true">↓</span></button>
+        </div>
+        <p class="inline-status" id="memory-status" aria-live="polite"></p>
+        <div class="memory-columns">
+          <div class="memory-card">
+            <h3>候选记忆</h3>
+            <p class="subtle">候选来自你的发言。点击「加入」收录有用的条目。</p>
+            <div id="candidates" class="candidates"></div>
+          </div>
+          <div class="memory-card draft-card">
+            <div class="draft-header"><label for="memory-draft">迁移记忆</label><button class="button" id="save-memory">保存记忆</button></div>
+            <textarea id="memory-draft" maxlength="180000" spellcheck="false" aria-describedby="draft-note" placeholder="加入候选，或直接写下想让新 AI 记住的信息。"></textarea>
+            <p class="subtle" id="draft-note">下载时会保存这里的内容。上传给新 AI 前，请审阅记忆和聊天分卷。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="import-dialog" aria-labelledby="import-title">
+    <div class="dialog-heading"><div><h2 id="import-title">导入档案</h2><p>支持官方导出的 ZIP、JSON 和 HTML。</p></div><button class="icon-button" id="close-import" type="button" aria-label="关闭">×</button></div>
+    <div class="source-picker"><label for="import-source">来源</label><select id="import-source"><option value="all">自动识别</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option></select></div>
+    <label class="drop-area" id="drop-area" for="file-picker">
+      <span class="file-symbol" aria-hidden="true">⇧</span><strong>选择文件</strong><span>也可将多个导出文件拖到这里</span>
+      <input type="file" id="file-picker" multiple accept=".zip,.json,.html,.htm" aria-label="选择导出文件">
+    </label>
+    <div id="import-progress" class="import-progress" role="status"></div>
+    <div class="dialog-footer"><span>所有文件在本机处理</span><button class="button" id="done-import">完成</button></div>
+  </dialog>
+  <div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>
