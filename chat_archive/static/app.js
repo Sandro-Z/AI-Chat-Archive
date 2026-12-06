@@ -13,6 +13,7 @@ const state = {
 const conversationList = $("conversation-list");
 const conversationRows = $("conversation-rows");
 const listStatus = $("list-status");
+const listRetry = $("list-retry");
 let searchTimer;
 
 function element(tag, className, text) {
@@ -99,9 +100,30 @@ function conversationRow(chat) {
 }
 
 function loadNextPage() {
-  if (state.next === null || state.listRequest || !conversationList.clientHeight) return;
+  if (state.next === null || state.listRequest || !listRetry.hidden || !conversationList.clientHeight) return;
   const remaining = conversationList.scrollHeight - conversationList.scrollTop - conversationList.clientHeight;
   if (remaining <= 160) refreshList(true);
+}
+
+async function requestListPage(path, signal) {
+  for (let attempt = 0; !signal.aborted; attempt += 1) {
+    const connection = new AbortController();
+    const abort = () => connection.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, 10000);
+    try {
+      return await (await request(path, { signal: connection.signal })).json();
+    } catch (error) {
+      if (signal.aborted) return;
+      const timedOut = connection.signal.aborted;
+      if (!(timedOut || error instanceof TypeError || error instanceof SyntaxError)) throw error;
+      if (attempt === 1) throw new Error(timedOut ? "读取对话列表超时。" : "读取对话列表失败。");
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", abort);
+    }
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
 }
 
 async function refreshList(append = false) {
@@ -114,10 +136,11 @@ async function refreshList(append = false) {
   }
   const controller = new AbortController();
   state.listRequest = controller;
+  listRetry.hidden = true;
   listStatus.textContent = "正在加载…";
   try {
     const search = new URLSearchParams({ source: state.source, q: state.query, offset: String(offset) });
-    const result = await (await request("/api/list?" + search, { signal: controller.signal })).json();
+    const result = await requestListPage("/api/list?" + search, controller.signal);
     if (controller.signal.aborted) return;
     const all = Object.values(result.totals).reduce((sum, count) => sum + count, 0);
     for (const key of Object.keys(sources)) {
@@ -142,12 +165,15 @@ async function refreshList(append = false) {
     conversationRows.append(...result.items.map(conversationRow));
     state.next = result.next;
   } catch (error) {
-    if (!controller.signal.aborted) toast(error.message);
+    if (!controller.signal.aborted) {
+      listStatus.textContent = error.message;
+      listRetry.hidden = false;
+    }
     return;
   } finally {
     if (state.listRequest === controller) {
       state.listRequest = null;
-      listStatus.textContent = "";
+      if (listRetry.hidden) listStatus.textContent = "";
     }
   }
   loadNextPage();
@@ -273,6 +299,7 @@ $("search").addEventListener("input", () => {
 });
 conversationList.addEventListener("scroll", loadNextPage, { passive: true });
 new ResizeObserver(loadNextPage).observe(conversationList);
+listRetry.addEventListener("click", () => refreshList(state.next !== null));
 document.addEventListener("keydown", event => {
   if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.target.closest("input, textarea, select")
       && state.view === "library" && !$("import-dialog").open
