@@ -50,6 +50,8 @@ h1, h2, h3, p { margin: 0; }
 .source-mark.chatgpt { background: #d9efe7; color: #21694f; }
 .source-mark.gemini { background: #e5e7ff; color: #5143b6; font-size: 17px; }
 .source-mark.claude { background: #fae5d9; color: #925034; font-size: 16px; }
+.source-mark.deepseek { background: #dceaff; color: #2552a4; }
+.source-mark.grok { background: #e8e8ed; color: #41414b; }
 .sidebar-footer { display: flex; align-items: center; justify-content: space-between; margin-top: auto; padding: 10px 6px 2px; font-size: 12px; color: var(--muted); }
 .sidebar-footer span { display: flex; align-items: center; gap: 7px; }
 .sidebar-footer i { width: 7px; height: 7px; border-radius: 50%; background: #508d78; }

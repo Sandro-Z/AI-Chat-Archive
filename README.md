@@ -1,6 +1,6 @@
 # 对话档案
 
-在一台电脑上浏览 ChatGPT、Gemini 和 Claude 的官方导出。从历史发言提取可编辑的记忆，并把全部已归档的聊天正文整理成可以交给新 AI 的分卷。
+在一台电脑上浏览 ChatGPT、Gemini、Claude、DeepSeek 和 Grok 的官方导出。从历史发言提取可编辑的记忆，并把全部已归档的聊天正文整理成可以交给新 AI 的分卷。
 
 ## Windows 使用
 
@@ -19,6 +19,8 @@ Linux 开发版默认使用 `~/.local/share/ai-chat-archive/archive.sqlite3`，�
 | ChatGPT | 原始 ZIP、`conversations.json`、带编号的 `conversations-*.json` | 有效主对话和可见的其他分支。旧版 `chat.html` 支持常见的静态对话及内嵌 JSON 结构。 |
 | Gemini | Google Takeout 的「我的活动 → Gemini Apps」，使用包含 `MyActivity.json` 或 `MyActivity.html` 的 ZIP，或直接选择这些文件 | 展示可识别的提示和实际包含在导出里的回复。按原有会话标识合并，没有标识的活动单独显示。 |
 | Claude | 已下载的会话 ZIP 或其中的 `conversations.json` | 展示聊天正文和附件名称。若收到含下载链接的清单，请先在 Claude 的官方流程中取得最终对话 ZIP。 |
+| DeepSeek | 官网「导出全部对话」下载的 ZIP、旧版 `conversations.json` 或 `converts.json`、新版 `chat_sessions` 里的会话 JSON | 展示提问、回复、附件名称和其他对话分支。 |
+| Grok | 在 Grok 的「设置 → 数据控制」下载的账号数据 ZIP，或其中的 `prod-grok-backend.json` | 展示聊天正文、对话分支和附件名称或标识。 |
 
 应用保存可识别的聊天文本和附件名称。图片、语音和其他附件原件、账户设置、内部模型消息及导出缺少的内容需要保留官方 ZIP 备查。JSON 和 HTML 会按文件结构识别。若 Gemini 单独的导出文件自动识别失败，可以在导入时手选 Gemini。不同区域或版本导出的活动格式可能不同，导入窗口会报告已处理和跳过的数量。
 

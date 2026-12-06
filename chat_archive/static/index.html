@@ -23,6 +23,8 @@
         <button class="nav-item" data-source="chatgpt" aria-pressed="false"><span class="source-mark chatgpt" aria-hidden="true">C</span><span>ChatGPT</span><span class="count" id="count-chatgpt">0</span></button>
         <button class="nav-item" data-source="gemini" aria-pressed="false"><span class="source-mark gemini" aria-hidden="true">✦</span><span>Gemini</span><span class="count" id="count-gemini">0</span></button>
         <button class="nav-item" data-source="claude" aria-pressed="false"><span class="source-mark claude" aria-hidden="true">✳</span><span>Claude</span><span class="count" id="count-claude">0</span></button>
+        <button class="nav-item" data-source="deepseek" aria-pressed="false"><span class="source-mark deepseek" aria-hidden="true">D</span><span>DeepSeek</span><span class="count" id="count-deepseek">0</span></button>
+        <button class="nav-item" data-source="grok" aria-pressed="false"><span class="source-mark grok" aria-hidden="true">G</span><span>Grok</span><span class="count" id="count-grok">0</span></button>
       </nav>
       <div class="sidebar-tools">
         <div class="nav-label">迁移</div>
@@ -47,7 +49,7 @@
       <section class="empty" id="empty">
         <div class="archive-art" aria-hidden="true"><span class="art-back"></span><span class="art-middle"></span><span class="art-front"><i></i><i></i><i></i></span></div>
         <h2 id="empty-title">开始整理你的 AI 对话</h2>
-        <p id="empty-description">导入 ChatGPT、Gemini 或 Claude 的官方导出，在这里阅读、搜索并迁移你的历史对话。</p>
+        <p id="empty-description">导入官方档案，在这里阅读、搜索并迁移你的历史对话。</p>
         <button class="button primary" id="empty-import">导入第一份档案 <span aria-hidden="true">↗</span></button>
       </section>
 
@@ -67,7 +69,7 @@
         <div class="memory-controls">
           <label for="memory-source">对话范围</label>
           <select id="memory-source">
-            <option value="all">全部对话</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option>
+            <option value="all">全部对话</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option><option value="deepseek">DeepSeek</option><option value="grok">Grok</option>
           </select>
           <button class="button primary" id="generate-memory">生成记忆候选</button>
           <button class="button" id="download-bundle">下载迁移包 <span aria-hidden="true">↓</span></button>
@@ -91,7 +93,7 @@
 
   <dialog id="import-dialog" aria-labelledby="import-title">
     <div class="dialog-heading"><div><h2 id="import-title">导入档案</h2><p>支持官方导出的 ZIP、JSON 和 HTML。</p></div><button class="icon-button" id="close-import" type="button" aria-label="关闭">×</button></div>
-    <div class="source-picker"><label for="import-source">来源</label><select id="import-source"><option value="all">自动识别</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option></select></div>
+    <div class="source-picker"><label for="import-source">来源</label><select id="import-source"><option value="all">自动识别</option><option value="chatgpt">ChatGPT</option><option value="gemini">Gemini</option><option value="claude">Claude</option><option value="deepseek">DeepSeek</option><option value="grok">Grok</option></select></div>
     <label class="drop-area" id="drop-area" for="file-picker">
       <span class="file-symbol" aria-hidden="true">⇧</span><strong>选择文件</strong><span>也可将多个导出文件拖到这里</span>
       <input type="file" id="file-picker" multiple accept=".zip,.json,.html,.htm" aria-label="选择导出文件">

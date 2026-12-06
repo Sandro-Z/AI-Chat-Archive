@@ -4,7 +4,12 @@
 
 ## 导入聊天
 
-点击「导入档案」，选择 ChatGPT、Gemini 或 Claude 的官方导出文件。ChatGPT 和 Claude 优先选择会话 ZIP 或 `conversations.json`。Gemini 请在 Google Takeout 选择「我的活动 → Gemini Apps」，然后导入包含 `MyActivity` 文件的 ZIP。导入结果会显示新增、更新和跳过数量。
+点击「导入档案」，选择官方导出文件。导入结果会显示新增、更新和跳过数量。
+
+- ChatGPT 和 Claude 优先选择会话 ZIP 或 `conversations.json`。
+- Gemini 请在 Google Takeout 选择「我的活动 → Gemini Apps」，然后导入包含 `MyActivity` 文件的 ZIP。
+- DeepSeek 可导入「导出全部对话」下载的 ZIP，也可选择旧版 `conversations.json` 或 `converts.json`、新版 `chat_sessions` 里的会话 JSON。
+- Grok 可导入「设置 → 数据控制」下载的账号数据 ZIP，或其中的 `prod-grok-backend.json`。
 
 ## 保存与迁移
 
