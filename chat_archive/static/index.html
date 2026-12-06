@@ -37,8 +37,10 @@
         <p id="list-count">正在读取档案…</p>
         <label class="search"><span class="magnifier" aria-hidden="true"></span><input id="search" type="search" aria-label="搜索聊天标题和内容" placeholder="搜索聊天标题和内容" maxlength="256"><kbd>/</kbd></label>
       </header>
-      <div id="conversation-list" class="conversation-list"></div>
-      <button class="button list-more" id="load-more" hidden>加载更多</button>
+      <div id="conversation-list" class="conversation-list">
+        <div id="conversation-rows"></div>
+        <p id="list-status" class="list-status" role="status"></p>
+      </div>
     </section>
 
     <main class="main-pane" id="main-pane">

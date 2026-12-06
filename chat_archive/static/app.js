@@ -6,9 +6,13 @@ const glyphs = { chatgpt: "C", gemini: "✦", claude: "✳", user: "我" };
 const token = document.querySelector('meta[name="archive-token"]').content;
 const saveExports = document.querySelector('meta[name="archive-save-exports"]').content === "yes";
 const state = {
-  source: "all", query: "", selected: "", next: null, listRequest: 0, chatRequest: 0,
+  source: "all", query: "", selected: "", next: null, listRequest: null, chatRequest: 0,
   view: "library", importing: false, dirty: false, memoryLoaded: false,
 };
+const conversationList = $("conversation-list");
+const conversationRows = $("conversation-rows");
+const listStatus = $("list-status");
+let searchTimer;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -93,14 +97,27 @@ function conversationRow(chat) {
   return button;
 }
 
+function loadNextPage() {
+  if (state.next === null || state.listRequest || !conversationList.clientHeight) return;
+  const remaining = conversationList.scrollHeight - conversationList.scrollTop - conversationList.clientHeight;
+  if (remaining <= 160) refreshList(true);
+}
+
 async function refreshList(append = false) {
-  const revision = ++state.listRequest;
+  if (append && (state.next === null || state.listRequest)) return;
   const offset = append ? state.next : 0;
-  $("load-more").disabled = true;
+  if (!append) {
+    clearTimeout(searchTimer);
+    state.next = null;
+    state.listRequest?.abort();
+  }
+  const controller = new AbortController();
+  state.listRequest = controller;
+  listStatus.textContent = "正在加载…";
   try {
     const search = new URLSearchParams({ source: state.source, q: state.query, offset: String(offset) });
-    const result = await (await request("/api/list?" + search)).json();
-    if (revision !== state.listRequest) return;
+    const result = await (await request("/api/list?" + search, { signal: controller.signal })).json();
+    if (controller.signal.aborted) return;
     const all = Object.values(result.totals).reduce((sum, count) => sum + count, 0);
     for (const key of Object.keys(sources)) {
       $("count-" + key).textContent = (key === "all" ? all : (result.totals[key] || 0)).toLocaleString("zh-CN");
@@ -112,20 +129,27 @@ async function refreshList(append = false) {
       ? "在左侧选择一条对话，或按来源和关键词查找。"
       : "导入 ChatGPT、Gemini 或 Claude 的官方导出，在这里阅读、搜索并迁移你的历史对话。";
     $("empty-import").hidden = Boolean(all);
-    if (!append) $("conversation-list").replaceChildren();
+    if (!append) {
+      conversationRows.replaceChildren();
+      conversationList.scrollTop = 0;
+    }
     if (!result.items.length && !append) {
-      $("conversation-list").append(element("p", "list-empty", state.query
+      conversationRows.append(element("p", "list-empty", state.query
         ? "没有找到匹配的对话。"
         : "这个范围还没有对话。"));
     }
-    $("conversation-list").append(...result.items.map(conversationRow));
+    conversationRows.append(...result.items.map(conversationRow));
     state.next = result.next;
-    $("load-more").hidden = state.next === null;
   } catch (error) {
-    if (revision === state.listRequest) toast(error.message);
+    if (!controller.signal.aborted) toast(error.message);
+    return;
   } finally {
-    if (revision === state.listRequest) $("load-more").disabled = false;
+    if (state.listRequest === controller) {
+      state.listRequest = null;
+      listStatus.textContent = "";
+    }
   }
+  loadNextPage();
 }
 
 function renderMessage(message, source) {
@@ -237,13 +261,17 @@ $("sources").addEventListener("click", event => {
   refreshList();
 });
 $("back-to-list").addEventListener("click", clearSelection);
-let searchTimer;
 $("search").addEventListener("input", () => {
-  state.query = $("search").value.trim();
+  const query = $("search").value.trim();
+  if (query === state.query) return;
+  state.query = query;
+  state.next = null;
+  state.listRequest?.abort();
   clearTimeout(searchTimer);
   searchTimer = setTimeout(() => refreshList(), 160);
 });
-$("load-more").addEventListener("click", () => refreshList(true));
+conversationList.addEventListener("scroll", loadNextPage, { passive: true });
+new ResizeObserver(loadNextPage).observe(conversationList);
 document.addEventListener("keydown", event => {
   if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.target.closest("input, textarea, select")
       && state.view === "library" && !$("import-dialog").open
