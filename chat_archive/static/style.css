@@ -102,16 +102,49 @@ kbd { font: 12px/1.35 var(--body-font); padding: 1px 5px; border: 1px solid var(
 .message.user { background: #f7f3ff; border-color: #eae2f8; }
 .message-header { display: flex; align-items: center; gap: 9px; margin-bottom: 12px; font-size: 13px; font-weight: 650; }
 .message-time { color: var(--faint); font-size: 11px; font-weight: 450; margin-left: auto; }
-.message-body { font-size: 14px; line-height: 1.75; overflow-wrap: anywhere; min-width: 0; }
+.message-body { font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; min-width: 0; }
 .message-body > * + * { margin-top: .75em; }
-.message-body p { white-space: pre-wrap; }
-.message-body h3, .message-body h4 { line-height: 1.45; }
+.message-body h1, .message-body h2, .message-body h3, .message-body h4, .message-body h5, .message-body h6 { line-height: 1.4; }
+.message-body h1 { font-size: 1.55em; }
+.message-body h2 { font-size: 1.32em; }
+.message-body h3 { font-size: 1.17em; }
+.message-body h4, .message-body h5, .message-body h6 { font-size: 1em; }
 .message-body ul, .message-body ol { margin-bottom: 0; padding-left: 1.9em; }
 .message-body pre { overflow: auto; background: #27223a; color: #faf6ff; border-radius: 7px; padding: 12px; line-height: 1.5; white-space: pre; }
 .message-body code { font: .92em ui-monospace, "Cascadia Mono", Consolas, monospace; }
 .message-body :not(pre) > code { background: #efebf7; color: #553b84; padding: .12em .3em; border-radius: .25em; }
-.message-body blockquote { padding: 0 10px; margin-inline: 0; border-left: 3px solid var(--accent-border); color: var(--muted); white-space: pre-wrap; }
+.message-body blockquote { padding: 0 10px; margin-inline: 0; border-left: 3px solid var(--accent-border); color: var(--muted); }
 .message-body a { color: var(--accent-strong); text-decoration: underline; }
+.message-body hr { border: 0; border-top: 1px solid var(--edge); }
+.message-table { max-width: 100%; overflow-x: auto; }
+.message-table:focus-visible { outline: 2px solid var(--accent-strong); outline-offset: -2px; }
+.message-table table { width: 100%; border-collapse: collapse; font-size: 0.96em; }
+.message-table th, .message-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--edge);
+  vertical-align: top;
+  text-align: left;
+  overflow-wrap: break-word;
+}
+.message-table th { font-weight: 650; background: var(--edge); }
+.message-table .align-center { text-align: center; }
+.message-table .align-right { text-align: right; }
+.export-card { padding: 12px 16px; border: 1px solid var(--edge); border-radius: 10px; }
+.export-card p + p, .export-card p + pre { margin-top: 4px; }
+.export-title { font-weight: 650; font-size: 1.1em; }
+.export-caption { color: var(--muted); font-size: 0.92em; }
+.message-body .export-citation {
+  display: inline-block;
+  margin-inline: 0.18em;
+  padding-inline: 0.45em;
+  border-radius: 0.6em;
+  background: var(--edge);
+  color: var(--muted);
+  font-size: 0.78em;
+  line-height: 1.5;
+  text-decoration: none;
+}
+.message-body a.export-citation:hover { text-decoration: underline; }
 .attachment-list { margin: 10px 0 0; padding: 0; list-style: none; display: flex; gap: 7px; flex-wrap: wrap; }
 .attachment-list li { border: 1px solid var(--edge); padding: 3px 8px; border-radius: 6px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .branch-panel { border: 1px solid var(--edge); border-radius: 9px; padding: 12px; margin-top: 4px; min-width: 0; }

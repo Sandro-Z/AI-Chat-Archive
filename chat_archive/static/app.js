@@ -128,110 +128,6 @@ async function refreshList(append = false) {
   }
 }
 
-function linkTarget(raw) {
-  try {
-    const target = new URL(raw);
-    return ["http:", "https:"].includes(target.protocol) && !target.username && !target.password ? target : null;
-  } catch {
-    return null;
-  }
-}
-
-function appendInline(target, value) {
-  const pattern = /(\x60[^\x60\n]+\x60|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g;
-  let from = 0;
-  for (const match of value.matchAll(pattern)) {
-    target.append(document.createTextNode(value.slice(from, match.index)));
-    const part = match[0];
-    if (part.charCodeAt(0) === 96) {
-      target.append(element("code", "", part.slice(1, -1)));
-    } else if (part.startsWith("**")) {
-      target.append(element("strong", "", part.slice(2, -2)));
-    } else {
-      const split = part.lastIndexOf("](");
-      const url = linkTarget(part.slice(split + 2, -1));
-      const link = url ? element("a", "", part.slice(1, split)) : document.createTextNode(part);
-      if (url) {
-        link.href = url.href;
-        link.target = "_blank";
-        link.rel = "noreferrer noopener";
-      }
-      target.append(link);
-    }
-    from = match.index + part.length;
-  }
-  target.append(document.createTextNode(value.slice(from)));
-}
-
-function formattedText(text) {
-  const body = element("div", "message-body");
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const bullet = /^\s*([-*+]\s+|\d+\.\s+)(.*)/;
-  const heading = /^#{1,6}\s+(.*)/;
-  const fencePattern = /^\s*(\x60{3,}|~{3,})(.*)$/;
-  let i = 0;
-  while (i < lines.length) {
-    if (!lines[i].trim()) {
-      i += 1;
-      continue;
-    }
-    const fence = lines[i].match(fencePattern);
-    if (fence) {
-      const code = [];
-      i += 1;
-      while (i < lines.length) {
-        const end = lines[i].match(fencePattern);
-        if (end && end[1][0] === fence[1][0] && end[1].length >= fence[1].length && !end[2].trim()) break;
-        code.push(lines[i++]);
-      }
-      if (i < lines.length) i += 1;
-      const pre = element("pre");
-      pre.append(element("code", "", code.join("\n")));
-      body.append(pre);
-      continue;
-    }
-    const item = lines[i].match(bullet);
-    if (item) {
-      const ordered = /\d/.test(item[1][0]);
-      const list = element(ordered ? "ol" : "ul");
-      if (ordered) list.start = parseInt(item[1], 10);
-      while (i < lines.length) {
-        const next = lines[i].match(bullet);
-        if (!next || /\d/.test(next[1][0]) !== ordered) break;
-        const row = element("li");
-        appendInline(row, next[2]);
-        list.append(row);
-        i += 1;
-      }
-      body.append(list);
-      continue;
-    }
-    const title = lines[i].match(heading);
-    if (title) {
-      const node = element("h3");
-      appendInline(node, title[1]);
-      body.append(node);
-      i += 1;
-      continue;
-    }
-    if (lines[i].startsWith(">")) {
-      const quote = [];
-      while (i < lines.length && lines[i].startsWith(">")) quote.push(lines[i++].replace(/^> ?/, ""));
-      const node = element("blockquote");
-      appendInline(node, quote.join("\n"));
-      body.append(node);
-      continue;
-    }
-    const paragraph = [lines[i++]];
-    while (i < lines.length && lines[i].trim() && !bullet.test(lines[i]) && !heading.test(lines[i])
-           && !fencePattern.test(lines[i]) && !lines[i].startsWith(">")) paragraph.push(lines[i++]);
-    const node = element("p");
-    appendInline(node, paragraph.join("\n"));
-    body.append(node);
-  }
-  return body;
-}
-
 function renderMessage(message, source) {
   const fromUser = message.role === "user";
   const card = element("article", "message" + (fromUser ? " user" : ""));
@@ -240,7 +136,11 @@ function renderMessage(message, source) {
   head.append(mark(fromUser ? "user" : source), element("span", "", name),
     element("span", "message-time", prettyDate(message.date, true)));
   card.append(head);
-  if (message.text) card.append(formattedText(message.text));
+  if (message.text) {
+    const body = element("div", "message-body");
+    body.innerHTML = formatChatMarkdown(message.text, fromUser ? undefined : source);
+    card.append(body);
+  }
   if (message.files.length) {
     const files = element("ul", "attachment-list");
     files.setAttribute("aria-label", "导出记录中的附件名称");

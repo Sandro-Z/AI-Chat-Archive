@@ -27,6 +27,8 @@ from . import windows
 
 STATIC = Path(__file__).resolve().parent / "static"
 ASSETS = {
+    "/markdown-it.min.js": ("markdown-it.min.js", "text/javascript; charset=utf-8"),
+    "/message-format.js": ("message-format.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
 }
