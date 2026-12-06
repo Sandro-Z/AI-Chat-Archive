@@ -170,7 +170,7 @@ def merge_chat(row, old: list[Message], chat: Chat) -> tuple[str, str, list[Mess
     combined = {msg.id: msg for msg in preferred}
     for msg in fallback:
         if msg.id not in combined:
-            is_branch = msg.alternate or chat.source == "chatgpt"
+            is_branch = msg.alternate or chat.source in ("chatgpt", "deepseek", "grok")
             combined[msg.id] = replace(msg, alternate=is_branch)
     messages = list(combined.values())
     if chat.source == "gemini":

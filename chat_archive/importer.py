@@ -5,7 +5,7 @@ import json
 import re
 import zipfile
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
@@ -16,7 +16,8 @@ MIB = 1024 ** 2
 MAX_UPLOAD = 8 * 1024 * MIB
 MAX_MEMBER = 256 * MIB
 MAX_SELECTED = 1024 * MIB
-PROVIDERS = {"chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude"}
+PROVIDERS = {"chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude",
+             "deepseek": "DeepSeek", "grok": "Grok"}
 CONVERSATIONS_FILE = re.compile(r"conversations?(?:[-_ ]?\d+)?\.json$")
 ACTIVITY_FILE = re.compile(r"(?:my[ _-]?activity|gemini(?: apps)?(?: activity)?)(?:[-_ ]?\d+)?\.(json|html?)$")
 PROMPT = re.compile(
@@ -79,10 +80,10 @@ def objects(value):
     return (item for item in value if isinstance(item, dict)) if isinstance(value, list) else ()
 
 
-def as_date(value) -> str:
+def as_date(value, *, milliseconds=False) -> str:
     try:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            seconds = value / 1000 if abs(value) >= 10**11 else value
+            seconds = value / 1000 if milliseconds or abs(value) >= 10**11 else value
             dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
         elif isinstance(value, str):
             dt = datetime.fromisoformat(value.strip())
@@ -119,6 +120,46 @@ def title_for(title, messages: list[Message]) -> str:
     return (string(title).strip() or first.strip() or "未命名对话").splitlines()[0][:240]
 
 
+def thread_messages(visible: dict[str, Message], parents: dict[str, str], head: str,
+                    sort_key=None) -> list[Message]:
+    if not visible:
+        return []
+    if sort_key is None:
+        def sort_key(key):
+            return visible[key].date
+
+    hidden_parents = {}
+
+    def visible_parent(key):
+        path = set()
+        key = parents.get(key, "")
+        while key and key not in visible and key not in hidden_parents and key not in path:
+            path.add(key)
+            key = parents.get(key, "")
+        parent = key if key in visible else hidden_parents.get(key, "")
+        for hidden in path:
+            hidden_parents[hidden] = parent
+        return parent
+
+    links = {key: visible_parent(key) for key in visible}
+    if head not in parents:
+        with_children = set(links.values())
+        leaves = [key for key in visible if key not in with_children]
+        head = max(leaves or visible, key=sort_key)
+
+    chain = []
+    visited = set()
+    while head in parents and head not in visited:
+        visited.add(head)
+        if head in visible:
+            chain.append(head)
+        head = parents[head]
+    main = set(chain)
+    other = sorted((key for key in visible if key not in main), key=sort_key)
+    return [replace(visible[key], parent=links[key] if links[key] != key else "", alternate=key not in main)
+            for key in [*reversed(chain), *other]]
+
+
 def openai_chat(row: dict) -> Chat | None:
     mapping = row.get("mapping")
     if not isinstance(mapping, dict):
@@ -151,40 +192,15 @@ def openai_chat(row: dict) -> Chat | None:
         assets = [part for part in objects(parts) if part.get("asset_pointer") or part.get("file_name")]
         files = file_names(meta.get("attachments")) or file_names(assets)
         if body.strip() or files:
-            visible[key] = (role, body, as_date(msg.get("create_time")), files)
-    if not visible:
-        return None
-
+            visible[key] = Message(key, role, body, as_date(msg.get("create_time")), files=files)
     head = string(row.get("current_node"))
-    if head not in parents:
-        parents_with_children = set(parents.values())
-        leafs = [key for key in visible if key not in parents_with_children]
-        head = max(leafs or list(visible), key=lambda key: visible[key][2])
-    chain = []
-    visited = set()
-    while head in parents and head not in visited:
-        visited.add(head)
-        if head in visible:
-            chain.append(head)
-        head = parents[head]
-    chain.reverse()
-
-    def visible_parent(key):
-        seen = {key}
-        key = parents.get(key, "")
-        while key and key not in seen:
-            if key in visible:
-                return key
-            seen.add(key)
-            key = parents.get(key, "")
-        return ""
-
-    main = set(chain)
-    other = sorted((key for key in visible if key not in main), key=lambda key: visible[key][2])
-    messages = []
-    for key in chain + other:
-        role, body, date, files = visible[key]
-        messages.append(Message(key, role, body, date, visible_parent(key), key not in main, files))
+    if visible and head not in parents:
+        with_children = set(parents.values())
+        leaves = [key for key in visible if key not in with_children]
+        head = max(leaves or visible, key=lambda key: visible[key].date)
+    messages = thread_messages(visible, parents, head)
+    if not messages:
+        return None
     chat_id = ident(row.get("id")) or ident(row.get("conversation_id")) or messages[0].id
     date = as_date(row.get("update_time")) or max(m.date for m in messages) or as_date(row.get("create_time"))
     return Chat(stable("chatgpt", chat_id), "chatgpt", title_for(row.get("title"), messages), date, messages)
@@ -212,6 +228,121 @@ def claude_chat(row: dict) -> Chat | None:
     chat_id = ident(row.get("uuid")) or ident(row.get("id")) or messages[0].id
     date = as_date(row.get("updated_at")) or max(m.date for m in messages) or as_date(row.get("created_at"))
     return Chat(stable("claude", chat_id), "claude", title_for(row.get("name"), messages), date, messages)
+
+
+def deepseek_mapping(mapping) -> bool:
+    return isinstance(mapping, dict) and any(
+        isinstance(node, dict) and isinstance(msg := node.get("message"), dict)
+        and isinstance(msg.get("fragments"), list) and "author" not in msg
+        for node in mapping.values()
+    )
+
+
+def deepseek_chat(row: dict) -> Chat | None:
+    chat_id = ident(row.get("id"))
+    if not chat_id:
+        return None
+    mapping = row.get("mapping")
+    if isinstance(mapping, dict):
+        nodes = ((key, node.get("parent"), node.get("message"))
+                 for key, node in mapping.items() if isinstance(node, dict))
+    else:
+        nodes = ((ident(msg.get("id")), msg.get("parent_id"), msg) for msg in objects(row.get("messages")))
+
+    parents = {}
+    visible = {}
+    for key, parent, msg in nodes:
+        if not key:
+            continue
+        parents[key] = ident(parent)
+        if not isinstance(msg, dict):
+            continue
+        fragments = list(objects(msg.get("fragments")))
+        role = string(msg.get("role")).casefold()
+        if not role:
+            role = "user" if any(f.get("type") in ("REQUEST", "FILE") for f in fragments) else "assistant"
+        if role not in ("user", "assistant"):
+            continue
+        types = ("REQUEST",) if role == "user" else ("RESPONSE", "TEMPLATE_RESPONSE")
+        text = "\n\n".join(content for fragment in fragments if fragment.get("type") in types
+                           and (content := string(fragment.get("content"))))
+        files = file_names(*(f.get("files") for f in fragments if f.get("type") == "FILE"))
+        if text.strip() or files:
+            visible[key] = Message(key, role, text, as_date(msg.get("inserted_at")), files=files)
+
+    def message_order(key):
+        number = int(key) if key.isascii() and key.isdecimal() and len(key) <= 20 else -1
+        return number, visible[key].date
+
+    head = ident(row.get("current_message_id")) or ident(row.get("current_node"))
+    messages = thread_messages(visible, parents, head, message_order)
+    if not messages:
+        return None
+    date = as_date(row.get("updated_at")) or max(m.date for m in messages) or as_date(row.get("inserted_at"))
+    return Chat(stable("deepseek", chat_id), "deepseek", title_for(row.get("title"), messages), date, messages)
+
+
+def grok_date(value) -> str:
+    if isinstance(value, dict):
+        value = value.get("$date")
+        if isinstance(value, dict):
+            try:
+                value = int(value.get("$numberLong"))
+            except (TypeError, ValueError, OverflowError):
+                return ""
+        return as_date(value, milliseconds=True)
+    return as_date(value)
+
+
+def grok_image_names(urls) -> list[str]:
+    names = []
+    if isinstance(urls, list):
+        for url in urls:
+            try:
+                path = urlsplit(string(url)).path
+            except ValueError:
+                continue
+            names.append(path)
+    return names
+
+
+def grok_chat(row: dict) -> Chat | None:
+    info = row["conversation"]
+    chat_id = ident(info.get("id"))
+    if not chat_id:
+        return None
+    parents = {}
+    visible = {}
+    for index, item in enumerate(objects(row.get("responses"))):
+        response = item.get("response")
+        if not isinstance(response, dict):
+            continue
+        date = grok_date(response.get("create_time"))
+        text = string(response.get("message"))
+        key = ident(response.get("_id")) or ident(response.get("id")) or stable(date, text, str(index))
+        parents[key] = ident(response.get("parent_response_id"))
+        sender = string(response.get("sender")).casefold()
+        if sender in ("human", "user"):
+            role = "user"
+        elif sender == "assistant" or sender.startswith("grok-"):
+            role = "assistant"
+        else:
+            continue
+        files = file_names(response.get("file_attachments"), grok_image_names(response.get("generated_image_urls")))
+        if text.strip() or files:
+            visible[key] = Message(key, role, text, date, files=files)
+    if not visible:
+        return None
+
+    if any(parent in parents for parent in parents.values()):
+        messages = thread_messages(visible, parents, ident(info.get("leaf_response_id")))
+    else:
+        messages = []
+        for message in sorted(visible.values(), key=lambda msg: msg.date):
+            messages.append(replace(message, parent=messages[-1].id if messages else ""))
+
+    date = grok_date(info.get("modify_time")) or max(m.date for m in messages) or grok_date(info.get("create_time"))
+    return Chat(stable("grok", chat_id), "grok", title_for(info.get("title"), messages), date, messages)
 
 
 @dataclass
@@ -395,7 +526,11 @@ def collect_json(data, result: ImportResult, events: list[GeminiEvent], assume_g
         rows = next((data[name] for name in ("conversations", "activity", "items", "activities")
                      if isinstance(data.get(name), list)), [data])
     for row in objects(rows):
-        if "mapping" in row:
+        if isinstance(row.get("conversation"), dict) and isinstance(row.get("responses"), list):
+            chat = grok_chat(row)
+        elif deepseek_mapping(row.get("mapping")) or ("inserted_at" in row and isinstance(row.get("messages"), list)):
+            chat = deepseek_chat(row)
+        elif "mapping" in row:
             chat = openai_chat(row)
         elif "chat_messages" in row:
             chat = claude_chat(row)
@@ -488,7 +623,9 @@ def file_type(name: str) -> tuple[str, bool, bool]:
     path = PurePosixPath(name.replace("\\", "/"))
     base = path.name.casefold()
     gemini_dir = any("gemini" in part.casefold() for part in path.parts[:-1])
-    candidate = bool(CONVERSATIONS_FILE.fullmatch(base) or ACTIVITY_FILE.fullmatch(base)
+    deepseek_session = path.parent.name.casefold() == "chat_sessions" and path.suffix.casefold() == ".json"
+    candidate = bool(CONVERSATIONS_FILE.fullmatch(base) or ACTIVITY_FILE.fullmatch(base) or deepseek_session
+                     or base in ("converts.json", "prod-grok-backend.json")
                      or base == "chat.html" or (gemini_dir and base == "activity.json"))
     gemini = gemini_dir or base.startswith("gemini")
     return path.suffix.casefold(), candidate, gemini
