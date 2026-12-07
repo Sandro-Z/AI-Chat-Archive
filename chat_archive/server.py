@@ -328,24 +328,17 @@ def main():
             except OSError:
                 options.open = True
             else:
-                worker = threading.Thread(target=serve, daemon=True)
-                worker.start()
                 try:
-                    while worker.is_alive() and process.poll() is None:
-                        worker.join(timeout=0.4)
-                except KeyboardInterrupt:
-                    pass
+                    # Edge may hand off the window and exit its launcher process.
+                    serve()
                 finally:
-                    if worker.is_alive():
-                        server.shutdown()
-                    worker.join()
+                    server.server_close()
                     if process.poll() is None:
                         try:
                             process.terminate()
                             process.wait(timeout=5)
                         except (OSError, subprocess.TimeoutExpired):
                             pass
-                server.server_close()
                 return 0
     def open_browser():
         with windows.system_dll_search():

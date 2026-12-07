@@ -8,11 +8,14 @@ from contextlib import closing
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener, urlopen
 
+from chat_archive import server as archive_server
 from chat_archive.importer import Chat, Message, ImportResult, read_archive
-from chat_archive.library import Library
+from chat_archive.library import Library, PAGE_SIZE
 from chat_archive.migration import CHUNK_BYTES, generate_memory, redact, write_bundle
 from chat_archive.server import ArchiveServer, default_data_dir
 from chat_archive.windows import USER_GUIDE, documents_folder, prepare_data_directory
@@ -171,6 +174,61 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(guide.read_text(encoding="utf-8"), "用户补充")
         if os.name == "nt":
             self.assertEqual(default_data_dir(), documents_folder() / "AI-Chat-Archive")
+
+    def test_desktop_serves_requests_after_edge_launcher_exits(self):
+        fixtures = []
+        for index in range(PAGE_SIZE + 1):
+            fixture = gpt_fixture()
+            fixture.update(id=f"archive-test-{index}", title=f"对话 {index}")
+            fixtures.append(fixture)
+        self.put("conversations.json", fixtures)
+
+        try:
+            server = ArchiveServer(0, self.library, desktop=True)
+        except PermissionError:
+            self.skipTest("Tests require a loopback socket.")
+        self.addCleanup(server.server_close)
+        opener = build_opener(ProxyHandler({}))
+
+        def call(path, data=None):
+            request = Request(server.origin + path, data=data, headers={"X-Archive-Token": server.token})
+            with opener.open(request, timeout=5) as response:
+                return json.load(response)
+
+        edge = Mock()
+        edge.poll.return_value = None
+        exit_codes = []
+        with (
+            patch.object(archive_server, "os", SimpleNamespace(name="nt")),
+            patch.object(archive_server.sys, "argv", ["run.py", "--desktop", "--data-dir", str(self.folder)]),
+            patch.object(archive_server, "ArchiveServer", return_value=server),
+            patch.object(archive_server, "edge_path", return_value=Path("msedge.exe")),
+            patch.object(archive_server.windows, "prepare_data_directory"),
+            patch.object(archive_server.subprocess, "Popen", return_value=edge),
+            patch.object(archive_server, "print", create=True),
+        ):
+            worker = threading.Thread(target=lambda: exit_codes.append(archive_server.main()), daemon=True)
+            worker.start()
+            try:
+                first = call("/api/list")
+                self.assertEqual(first["next"], PAGE_SIZE)
+                edge.poll.return_value = 0
+                worker.join(timeout=1.5)
+                self.assertTrue(worker.is_alive(), "The desktop service shut down with its Edge launcher.")
+
+                older = call(f"/api/list?offset={first['next']}")
+                self.assertEqual(len(older["items"]), 1)
+                self.assertIsNone(older["next"])
+                for item in (first["items"][0], older["items"][0]):
+                    chat = call("/api/chat/" + item["id"])
+                    self.assertEqual(chat["title"], item["title"])
+                    self.assertTrue(chat["messages"])
+            finally:
+                if worker.is_alive():
+                    closed = call("/api/exit", data=b"")
+                    self.assertTrue(closed["closed"])
+                worker.join(timeout=5)
+        self.assertEqual(exit_codes, [0])
 
     def test_http_roundtrip(self):
         try:

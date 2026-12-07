@@ -7,7 +7,7 @@ const glyphs = { chatgpt: "C", gemini: "✦", claude: "✳", deepseek: "D", grok
 const token = document.querySelector('meta[name="archive-token"]').content;
 const saveExports = document.querySelector('meta[name="archive-save-exports"]').content === "yes";
 const state = {
-  source: "all", query: "", selected: "", next: null, listRequest: null, chatRequest: 0,
+  source: "all", query: "", selected: "", next: null, listRequest: null, chatRequest: null,
   view: "library", importing: false, dirty: false, memoryLoaded: false,
 };
 const conversationList = $("conversation-list");
@@ -79,7 +79,7 @@ function showLibrary() {
 
 function clearSelection() {
   state.selected = "";
-  state.chatRequest += 1;
+  state.chatRequest?.abort();
   document.body.classList.remove("reading-mode");
   $("reader").hidden = true;
   $("empty").hidden = false;
@@ -105,7 +105,7 @@ function loadNextPage() {
   if (remaining <= 160) refreshList(true);
 }
 
-async function requestListPage(path, signal) {
+async function readArchiveJSON(path, signal) {
   for (let attempt = 0; !signal.aborted; attempt += 1) {
     const connection = new AbortController();
     const abort = () => connection.abort();
@@ -117,7 +117,7 @@ async function requestListPage(path, signal) {
       if (signal.aborted) return;
       const timedOut = connection.signal.aborted;
       if (!(timedOut || error instanceof TypeError || error instanceof SyntaxError)) throw error;
-      if (attempt === 1) throw new Error(timedOut ? "读取对话列表超时。" : "读取对话列表失败。");
+      if (attempt === 1) throw new Error(timedOut ? "读取本机档案超时。" : "无法读取本机档案。请重新打开应用后再试。");
     } finally {
       clearTimeout(timeout);
       signal.removeEventListener("abort", abort);
@@ -140,7 +140,7 @@ async function refreshList(append = false) {
   listStatus.textContent = "正在加载…";
   try {
     const search = new URLSearchParams({ source: state.source, q: state.query, offset: String(offset) });
-    const result = await requestListPage("/api/list?" + search, controller.signal);
+    const result = await readArchiveJSON("/api/list?" + search, controller.signal);
     if (controller.signal.aborted) return;
     const all = Object.values(result.totals).reduce((sum, count) => sum + count, 0);
     for (const key of Object.keys(sources)) {
@@ -202,10 +202,12 @@ function renderMessage(message, source) {
 }
 
 async function openChat(id) {
-  const revision = ++state.chatRequest;
+  state.chatRequest?.abort();
+  const controller = new AbortController();
+  state.chatRequest = controller;
   try {
-    const chat = await (await request("/api/chat/" + id)).json();
-    if (revision !== state.chatRequest || state.view !== "library") return;
+    const chat = await readArchiveJSON("/api/chat/" + id, controller.signal);
+    if (controller.signal.aborted || state.view !== "library") return;
     state.selected = id;
     for (const row of $("conversation-list").querySelectorAll(".conversation-row")) {
       const active = row.dataset.chat === id;
@@ -235,7 +237,9 @@ async function openChat(id) {
     $("empty").hidden = true;
     $("main-pane").scrollTop = 0;
   } catch (error) {
-    if (revision === state.chatRequest) toast(error.message);
+    if (!controller.signal.aborted) toast(error.message);
+  } finally {
+    if (state.chatRequest === controller) state.chatRequest = null;
   }
 }
 
@@ -383,7 +387,7 @@ drop.addEventListener("drop", event => {
 
 withButton("show-memory", async () => {
   state.view = "memory";
-  state.chatRequest += 1;
+  state.chatRequest?.abort();
   document.body.classList.add("memory-mode");
   $("memory-pane").hidden = false;
   $("empty").hidden = true;
