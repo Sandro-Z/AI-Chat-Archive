@@ -241,8 +241,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def import_file(self, source):
         filename = unquote(self.headers.get("X-Archive-Filename", "")).replace("\\", "/").rsplit("/", 1)[-1]
-        if Path(filename).suffix.casefold() not in (".zip", ".json", ".html", ".htm"):
-            raise ImportIssue("请选择官方导出的 ZIP、JSON 或 HTML 文件。")
         count = self.content_length(MAX_UPLOAD)
         if not count:
             raise ImportIssue("文件为空。")
@@ -259,9 +257,10 @@ class Handler(BaseHTTPRequestHandler):
                         stream.write(block)
                         count -= len(block)
                 parsed = read_archive(export, filename, "auto" if source == "all" else source)
-                self.json(self.server.library.import_result(parsed))
+                counts = self.server.library.import_result(parsed)
         finally:
             self.server.import_lock.release()
+        self.json(counts)
 
 
 def default_data_dir() -> Path:

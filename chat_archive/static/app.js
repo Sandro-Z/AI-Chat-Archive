@@ -2,8 +2,8 @@
 
 const $ = id => document.getElementById(id);
 const sources = { all: "全部对话", chatgpt: "ChatGPT", gemini: "Gemini", claude: "Claude",
-  deepseek: "DeepSeek", grok: "Grok" };
-const glyphs = { chatgpt: "C", gemini: "✦", claude: "✳", deepseek: "D", grok: "G", user: "我" };
+  deepseek: "DeepSeek", grok: "Grok", other: "其他" };
+const glyphs = { chatgpt: "C", gemini: "✦", claude: "✳", deepseek: "D", grok: "G", other: "…", user: "我" };
 const token = document.querySelector('meta[name="archive-token"]').content;
 const saveExports = document.querySelector('meta[name="archive-save-exports"]').content === "yes";
 const state = {
@@ -151,7 +151,7 @@ async function refreshList(append = false) {
     $("empty-title").textContent = all ? "选择一条对话" : "开始整理你的 AI 对话";
     $("empty-description").textContent = all
       ? "在左侧选择一条对话，或按来源和关键词查找。"
-      : "导入官方档案，在这里阅读、搜索并迁移你的历史对话。";
+      : "导入聊天备份，在这里阅读、搜索并迁移你的历史对话。";
     $("empty-import").hidden = Boolean(all);
     if (!append) {
       conversationRows.replaceChildren();
