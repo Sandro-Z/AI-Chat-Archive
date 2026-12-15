@@ -173,7 +173,7 @@ def merge_chat(row, old: list[Message], chat: Chat) -> tuple[str, str, list[Mess
             is_branch = msg.alternate or chat.source in ("chatgpt", "deepseek", "grok")
             combined[msg.id] = replace(msg, alternate=is_branch)
     messages = list(combined.values())
-    if chat.source == "gemini":
+    if chat.merge_events:
         messages.sort(key=lambda msg: (msg.date, msg.id.rsplit("-", 1)[0], msg.role != "user"))
         messages = [replace(msg, parent=messages[index - 1].id if index else "")
                     for index, msg in enumerate(messages)]

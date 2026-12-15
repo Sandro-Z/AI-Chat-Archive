@@ -1,15 +1,20 @@
 from __future__ import annotations
 
-import hashlib
+import codecs
 import json
 import re
 import zipfile
+import zlib
 from collections import OrderedDict
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
+
+from .records import (Chat, Message, as_date, file_names, ident, objects,
+                      stable, string, title_for)
+from .transcripts import labelled_chat, linear_chat, message_role, role_name
 
 
 MIB = 1024 ** 2
@@ -17,7 +22,7 @@ MAX_UPLOAD = 8 * 1024 * MIB
 MAX_MEMBER = 256 * MIB
 MAX_SELECTED = 1024 * MIB
 PROVIDERS = {"chatgpt": "ChatGPT", "gemini": "Gemini", "claude": "Claude",
-             "deepseek": "DeepSeek", "grok": "Grok"}
+             "deepseek": "DeepSeek", "grok": "Grok", "other": "其他"}
 CONVERSATIONS_FILE = re.compile(r"conversations?(?:[-_ ]?\d+)?\.json$")
 ACTIVITY_FILE = re.compile(r"(?:my[ _-]?activity|gemini(?: apps)?(?: activity)?)(?:[-_ ]?\d+)?\.(json|html?)$")
 PROMPT = re.compile(
@@ -32,26 +37,6 @@ class ImportIssue(ValueError):
     pass
 
 
-@dataclass(frozen=True)
-class Message:
-    id: str
-    role: str
-    text: str
-    date: str = ""
-    parent: str = ""
-    alternate: bool = False
-    files: tuple[str, ...] = ()
-
-
-@dataclass
-class Chat:
-    id: str
-    source: str
-    title: str
-    date: str
-    messages: list[Message]
-
-
 @dataclass
 class ImportResult:
     chats: list[Chat] = field(default_factory=list)
@@ -62,62 +47,6 @@ class ImportResult:
     def warn(self, message: str) -> None:
         if message not in self.warnings:
             self.warnings.append(message)
-
-
-def stable(*parts: str) -> str:
-    return hashlib.sha256("\0".join(parts).encode("utf-8")).hexdigest()[:28]
-
-
-def string(value) -> str:
-    return value if isinstance(value, str) else ""
-
-
-def ident(value) -> str:
-    return str(value) if isinstance(value, (str, int)) else ""
-
-
-def objects(value):
-    return (item for item in value if isinstance(item, dict)) if isinstance(value, list) else ()
-
-
-def as_date(value, *, milliseconds=False) -> str:
-    try:
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            seconds = value / 1000 if milliseconds or abs(value) >= 10**11 else value
-            dt = datetime.fromtimestamp(seconds, tz=timezone.utc)
-        elif isinstance(value, str):
-            dt = datetime.fromisoformat(value.strip())
-        else:
-            return ""
-        return (dt.replace(tzinfo=dt.tzinfo or timezone.utc)
-                .astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"))
-    except (ValueError, OverflowError, OSError):
-        return ""
-
-
-def attachment_name(value) -> str:
-    if isinstance(value, dict):
-        value = next((value[key] for key in ("file_name", "filename", "name", "path", "asset_pointer")
-                      if isinstance(value.get(key), str) and value[key]), "")
-    value = string(value).replace("\\", "/").rstrip("/")
-    if "://" in value:
-        scheme, value = value.split("://", 1)
-        if scheme not in ("file-service", "sediment", "vault", "attachment"):
-            return ""
-    return value.rsplit("/", 1)[-1][:512]
-
-
-def file_names(*groups) -> tuple[str, ...]:
-    names = []
-    for group in groups:
-        if isinstance(group, list):
-            names.extend(attachment_name(item) for item in group)
-    return tuple(dict.fromkeys(filter(None, names)))
-
-
-def title_for(title, messages: list[Message]) -> str:
-    first = next((m.text for m in messages if m.role == "user" and m.text.strip()), "")
-    return (string(title).strip() or first.strip() or "未命名对话").splitlines()[0][:240]
 
 
 def thread_messages(visible: dict[str, Message], parents: dict[str, str], head: str,
@@ -504,7 +433,7 @@ def gemini_chats(events: list[GeminiEvent]) -> list[Chat]:
             if event.reply:
                 messages.append(Message(f"{key}-a", "assistant", event.reply, event.time, parent))
         chats.append(Chat(stable("gemini", group), "gemini", title_for("", messages),
-                          max(m.date for m in messages), messages))
+                          max(m.date for m in messages), messages, merge_events=True))
     return chats
 
 
@@ -517,15 +446,37 @@ def has_export_links(data) -> bool:
     return any("export_url" in row for row in objects(links))
 
 
-def collect_json(data, result: ImportResult, events: list[GeminiEvent], assume_gemini: bool) -> None:
+def json_rows(data, depth=0):
+    """Unwrap export containers, stopping at the conversation or message boundary."""
+    if depth > 8:
+        return
+    if isinstance(data, list):
+        if any(role_name(message_role(item)) and any(k in item for k in ("content", "text", "parts", "message"))
+               for item in objects(data)):
+            yield {"messages": data}
+        else:
+            for item in objects(data):
+                yield from json_rows(item, depth + 1)
+    elif isinstance(data, dict):
+        if not any(k in data for k in ("mapping", "chat_messages", "responses", "chunkedPrompt",
+                                       "messages", "contents", "turns", "history", "chunks")):
+            containers = [data[k] for k in ("conversations", "activity", "items", "activities", "chats",
+                                             "data", "conversation", "chat", "payload")
+                          if isinstance(data.get(k), (list, dict))]
+            if containers:
+                for container in containers:
+                    yield from json_rows(container, depth + 1)
+                return
+        yield data
+
+
+def collect_json(data, result: ImportResult, events: list[GeminiEvent], assume_gemini: bool,
+                 fallback: str = "other") -> None:
     if has_export_links(data):
         result.warn("识别到 Claude 的下载清单。请在 Claude 的导出邮件流程中下载对话 ZIP，再导入 ZIP。")
         return
-    rows = data
-    if isinstance(data, dict):
-        rows = next((data[name] for name in ("conversations", "activity", "items", "activities")
-                     if isinstance(data.get(name), list)), [data])
-    for row in objects(rows):
+    for row in json_rows(data):
+        chat = None
         if isinstance(row.get("conversation"), dict) and isinstance(row.get("responses"), list):
             chat = grok_chat(row)
         elif deepseek_mapping(row.get("mapping")) or ("inserted_at" in row and isinstance(row.get("messages"), list)):
@@ -534,39 +485,78 @@ def collect_json(data, result: ImportResult, events: list[GeminiEvent], assume_g
             chat = openai_chat(row)
         elif "chat_messages" in row:
             chat = claude_chat(row)
-        elif event := gemini_event(row, assume_gemini):
-            events.append(event)
-            continue
-        else:
-            result.skipped += 1
-            continue
+        chat = chat or linear_chat(row, fallback)
         if chat:
             result.chats.append(chat)
+        elif event := gemini_event(row, assume_gemini):
+            events.append(event)
         else:
             result.skipped += 1
 
 
-def collect_html(data: str, result: ImportResult, events: list[GeminiEvent], assume_gemini: bool) -> None:
+def html_role(item: HtmlNode, authors: list[HtmlNode]) -> str:
+    for node in (item, *authors):
+        for key in ("data-message-author-role", "data-role", "data-author"):
+            if role := role_name(string(node.attrs.get(key))):
+                return role
+        for label in string(node.attrs.get("class")).casefold().split():
+            if role := role_name(label):
+                return role
+            if node.has("author") and "gpt" in label:
+                return "assistant"
+    return role_name(html_text(authors[0])) if authors else ""
+
+
+def html_conversation(section: HtmlNode, scope: HtmlNode) -> Chat | None:
+    # Some single-chat exports close the conversation div early, leaving later
+    # turns and timestamps as siblings. Prefer one consistent set of boundaries.
+    items = scope.find(lambda n: n.has("conversation-item"))
+    if not items:
+        items = scope.find(lambda n: "data-message-author-role" in n.attrs)
+    if not items:
+        items = scope.find(lambda n: n.has("message") or "data-role" in n.attrs)
+    clock = scope.find(lambda n: n.tag == "time" and "datetime" in n.attrs)
+    messages = []
+    for index, item in enumerate(items):
+        authors = item.find(lambda node: node.has("author"))
+        role = html_role(item, authors)
+        if not role:
+            continue
+        bodies = item.find(lambda n: n.has("conversation-content") or n.has("message-content"))
+        if not bodies:
+            bodies = item.find(lambda n: n.has("markdown"))
+        times = item.find(lambda n: n.tag == "time")
+        if not times and len(clock) == len(items):
+            times = [clock[index]]
+        date = as_date(times[0].attrs.get("datetime")) if times else ""
+        content = bodies[0] if bodies else item
+        omit = {id(n) for n in (*authors, *times)}
+        body = html_text(content, omit=omit).strip()
+        images = content.find(lambda n: n.tag == "img") if bodies else []
+        files = tuple(string(img.attrs.get("alt")).strip()[:200] or "图片" for img in images)
+        if body or files:
+            parent = messages[-1].id if messages else ""
+            key = stable(role, body, str(len(messages)), *files)
+            messages.append(Message(key, role, body, date, parent, files=files))
+    if not messages:
+        return None
+    titles = section.find(lambda n: n.tag in ("h1", "h2", "h3", "title"))
+    title = title_for(html_text(titles[0]) if titles else "", messages)
+    dates = [m.date for m in messages if m.date]
+    chat_id = stable("chatgpt-html", title, *(msg.id for msg in messages), *dates)
+    return Chat(chat_id, "chatgpt", title, max(dates, default=""), messages)
+
+
+def collect_html(data: str, result: ImportResult, events: list[GeminiEvent], assume_gemini: bool,
+                 fallback: str = "other") -> None:
     root = HtmlTree(data).root
     conversations = root.find(lambda node: node.has("conversation"))
-    for section in conversations:
-        titles = section.find(lambda node: node.tag in ("h2", "h3"))
-        messages = []
-        for item in section.find(lambda node: node.has("message")):
-            authors = item.find(lambda node: node.has("author"))
-            if not authors:
-                continue
-            who = html_text(authors[0]).strip().casefold()
-            role = {"user": "user", "you": "user", "chatgpt": "assistant", "assistant": "assistant"}.get(who)
-            body = html_text(item, omit={id(authors[0])}).strip()
-            if role and body:
-                parent = messages[-1].id if messages else ""
-                messages.append(Message(stable(role, body, str(len(messages))), role, body, parent=parent))
-        if messages:
-            title = title_for(html_text(titles[0]) if titles else "", messages)
-            chat_id = stable("chatgpt-html", title, *(msg.id for msg in messages))
-            result.chats.append(Chat(chat_id, "chatgpt", title, "", messages))
-    if conversations:
+    before = len(result.chats)
+    for section in conversations or [root]:
+        scope = root if len(conversations) <= 1 else section
+        if chat := html_conversation(section, scope):
+            result.chats.append(chat)
+    if len(result.chats) > before:
         return
     for script in root.find(lambda node: node.tag == "script" and "src" not in node.attrs):
         script_text = "".join(child for child in script.children if isinstance(child, str))
@@ -615,8 +605,8 @@ def collect_html(data: str, result: ImportResult, events: list[GeminiEvent], ass
             events.append(GeminiEvent(prompt, reply, date, thread, original_time=raw_date))
         else:
             result.skipped += 1
-    if not cards:
-        result.warn("没有从 HTML 读取到已支持的对话结构。ChatGPT 优先使用 conversations JSON。")
+    if not cards and (chat := labelled_chat(html_text(root), fallback)):
+        result.chats.append(chat)
 
 
 def file_type(name: str) -> tuple[str, bool, bool]:
@@ -631,20 +621,122 @@ def file_type(name: str) -> tuple[str, bool, bool]:
     return path.suffix.casefold(), candidate, gemini
 
 
-def decode_selected(data: bytes, name: str, source: str, result: ImportResult, events: list[GeminiEvent]):
-    extension, _, gemini = file_type(name)
-    gemini = gemini or source == "gemini"
+PROBE_BYTES = 16 * 1024
+
+
+def text_encoding(prefix: bytes) -> str:
+    if prefix.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    return "utf-8-sig"
+
+
+def looks_textual(prefix: bytes) -> bool:
     try:
-        text = data.decode("utf-8-sig")
-        if extension == ".json":
-            collect_json(json.loads(text), result, events, gemini)
-        elif extension in (".html", ".htm"):
-            collect_html(text, result, events, gemini)
+        decoder = codecs.getincrementaldecoder(text_encoding(prefix))()
+        return "\0" not in decoder.decode(prefix, final=False)
+    except UnicodeError:
+        return False
+
+
+def json_document(text: str):
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        # Also accept newline-delimited messages or whole conversations.
+        return [json.loads(line) for line in text.split("\n") if line.strip()]
+
+
+def decode_selected(data: bytes, name: str, source: str) -> tuple[ImportResult, list[GeminiEvent], str]:
+    result = ImportResult()
+    events = []
+    _, known, gemini = file_type(name)
+    gemini = gemini or source == "gemini"
+    fallback = source if source in PROVIDERS else "other"
+    text = data.decode(text_encoding(data)).lstrip()
+    if "\0" in text:
+        raise ImportIssue("文件不是可读的文本。")
+    if text.startswith(("{", "[")):
+        kind = "json"
+        try:
+            data = json_document(text)
+        except json.JSONDecodeError:
+            # A Markdown title or a text transcript can begin with brackets.
+            chat = labelled_chat(text, fallback)
+            if not chat:
+                raise
+            result.chats.append(chat)
+            kind = "text"
         else:
-            raise ImportIssue("请选择 ZIP、JSON 或 HTML 格式的官方导出文件。")
-    except (UnicodeError, json.JSONDecodeError, RecursionError):
-        raise ImportIssue("无法读取导出文件。请检查文件是否完整，且文本编码为 UTF-8。") from None
-    result.files += 1
+            collect_json(data, result, events, gemini, fallback)
+    elif text.startswith("<"):
+        kind = "html"
+        collect_html(text, result, events, gemini, fallback)
+    else:
+        kind = "text"
+        if chat := labelled_chat(text, fallback):
+            result.chats.append(chat)
+    if result.chats or events or known:
+        result.files = 1
+    else:
+        # Unrelated documents are normal in mixed archives, not failed conversations.
+        result.skipped = 0
+    return result, events, kind
+
+
+def priority(item: zipfile.ZipInfo) -> int:
+    suffix, known, _ = file_type(item.filename)
+    if suffix in (".html", ".htm"):
+        return 2
+    if suffix in (".md", ".markdown", ".txt"):
+        return 3
+    return 0 if known else 1
+
+
+def read_members(archive: zipfile.ZipFile, source: str, result: ImportResult, events: list[GeminiEvent]):
+    entries = archive.infolist()
+    if len(entries) > 150_000:
+        raise ImportIssue("压缩包的目录条目过多。请分批导入对话文件。")
+    remaining = MAX_SELECTED
+    structured = set()
+    seen = {}
+    for item in sorted((i for i in entries if not i.is_dir() and i.file_size), key=priority):
+        name = item.filename
+        if item.file_size > MAX_MEMBER or item.file_size > remaining:
+            result.warn("部分文件超过大小上限。请从原导出中提取并拆分这些文件后重试。")
+            result.skipped += 1
+            continue
+        try:
+            with archive.open(item) as stream:
+                remaining -= min(item.file_size, PROBE_BYTES)
+                prefix = stream.read(PROBE_BYTES)
+                if not looks_textual(prefix):
+                    continue
+                remaining -= item.file_size - len(prefix)
+                data = prefix + stream.read()
+            parsed, activity, kind = decode_selected(data, name, source)
+        except (zipfile.BadZipFile, RuntimeError, ValueError, OSError, zlib.error, EOFError):
+            if file_type(name)[1] or PurePosixPath(name).suffix.casefold() in (".json", ".jsonl", ".ndjson"):
+                result.skipped += 1
+                result.warn("部分文件损坏、加密或使用了不支持的格式。")
+            continue
+        # Team exports pair a Markdown transcript with a richer JSON message tree.
+        path = PurePosixPath(name.replace("\\", "/"))
+        stem = (path.parent, path.stem)
+        if kind == "json" and parsed.chats:
+            structured.add(stem)
+        elif kind == "text" and path.suffix.casefold() in (".md", ".markdown", ".txt") and stem in structured:
+            continue
+        # Keep distinct snapshots for Library.merge_chat, discard exact copies
+        # (including legacy chat.html containing the same embedded export).
+        for chat in parsed.chats:
+            if seen.get(chat.id) != chat:
+                seen[chat.id] = chat
+                result.chats.append(chat)
+        events.extend(activity)
+        result.files += parsed.files
+        result.skipped += parsed.skipped
+        for warning in parsed.warnings:
+            result.warn(warning)
 
 
 def read_archive(archive_path: Path, name: str, source: str = "auto") -> ImportResult:
@@ -653,36 +745,20 @@ def read_archive(archive_path: Path, name: str, source: str = "auto") -> ImportR
     if name.casefold().endswith(".zip") or zipfile.is_zipfile(archive_path):
         try:
             with zipfile.ZipFile(archive_path) as archive:
-                entries = archive.infolist()
-                if len(entries) > 150_000:
-                    raise ImportIssue("压缩包的目录条目过多。请分批导入对话文件。")
-                candidates = [item for item in entries if not item.is_dir() and file_type(item.filename)[1]]
-                if any(CONVERSATIONS_FILE.fullmatch(PurePosixPath(item.filename).name.casefold())
-                       for item in candidates):
-                    candidates = [item for item in candidates
-                                  if PurePosixPath(item.filename).name.casefold() != "chat.html"]
-                selected_bytes = 0
-                for item in candidates:
-                    if item.file_size > MAX_MEMBER or selected_bytes + item.file_size > MAX_SELECTED:
-                        result.warn("部分对话文件超过大小上限。请从原导出中提取并拆分这些文件后重试。")
-                        result.skipped += 1
-                        continue
-                    selected_bytes += item.file_size
-                    try:
-                        decode_selected(archive.read(item), item.filename, source, result, events)
-                    except (ImportIssue, zipfile.BadZipFile, RuntimeError, NotImplementedError):
-                        result.skipped += 1
-                        result.warn("部分对话文件损坏、加密或使用了不支持的格式。")
+                read_members(archive, source, result, events)
         except zipfile.BadZipFile:
             raise ImportIssue("ZIP 文件不完整或无法读取。") from None
     else:
         if archive_path.stat().st_size > MAX_MEMBER:
             raise ImportIssue("单个对话文件最大 256 MB。请拆分后导入。")
-        decode_selected(archive_path.read_bytes(), name, source, result, events)
+        try:
+            result, events, _ = decode_selected(archive_path.read_bytes(), name, source)
+        except (ValueError, RecursionError):
+            raise ImportIssue("无法读取备份文件。请检查文件是否完整，且文本编码为 UTF-8 或带 BOM 的 UTF-16。") from None
     result.chats.extend(gemini_chats(events))
     if source in PROVIDERS:
         result.chats = [chat for chat in result.chats if chat.source == source]
-    if any(chat.source == "gemini" for chat in result.chats):
+    if events and source in ("auto", "gemini"):
         result.warn("Gemini 会按导出中可识别的对话标识归组。缺少标识的活动逐条展示，缺少的模型回复以原导出为准。")
     if not result.chats:
         result.warn("没有导入对话。请检查该文件是否包含聊天记录，以及所选来源是否正确。")
